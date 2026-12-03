@@ -73,8 +73,12 @@ jobs:
           from activity_tasks import activity_task_rows
           assert len(ACTIVITIES) == 6
           assert not {'daoju', 'xiaoyue', 'forum', 'xinyue', 'xinyue_app'} & ACTIVITIES.keys()
-          rows = activity_task_rows({**default_config(), 'enabled': ['recall']}, {})
-          assert any(row[0] == '回流资格奖励' for row in rows)
+          recall_config = {**default_config(), 'enabled': ['recall']}
+          with patch('activity_catalog.beijing_now', return_value=datetime(2026, 11, 26)):
+              rows = activity_task_rows(recall_config, {})
+              assert any(row[0] == '回流资格奖励' for row in rows)
+          with patch('activity_catalog.beijing_now', return_value=datetime(2026, 11, 27)):
+              assert activity_task_rows(recall_config, {}) == []
           from concurrent.futures import ThreadPoolExecutor
           from time import sleep, perf_counter
           from collections import deque
