@@ -19,7 +19,6 @@
   049 查看排行榜    actionreport → 状态翻 2 → claim（只在 App 视图里出现）
   043 浏览1篇内容   /moment/detail 真开一篇动态 → 状态翻 2 → claim
   045 进圈子详情页  circle/detail + momentlist → 状态翻 2 → claim
-  047 浏览话题      尝试领取，展示服务端实际结果
   009               尝试领取，由服务端校验游戏通关条件
   005               尝试领取，由服务端校验游戏登录条件
 
@@ -36,17 +35,18 @@ import time
 import peak_client as pc
 import native_client as nc
 from activity_http import ActivityError
+from desktop_tasks import OBSOLETE_TOPIC_TASK_ID
 
 def task_snapshot() -> list:
-    """默认视图（SESSION 全量参数）。"""
-    return pc.call("POST", "/yoyo/dnf/getusertasklist")["data"]["taskList"]
+    """默认视图，排除接口仍返回但已拒绝领取的旧任务。"""
+    tasks = pc.call("POST", "/yoyo/dnf/getusertasklist")["data"]["taskList"]
+    return [task for task in tasks if task.get("mActionId") != OBSOLETE_TOPIC_TASK_ID]
 
 
 def task_snapshot_app() -> list:
     """App 参数集视图，只有这个视图里才有 049「查看地区排行榜」。
 
-    两套视图互斥：本函数返回 049 就不返回 047，反之亦然。
-    见 peak_client.TASK_LIST_KEYS 的注释。
+    两套原始视图的差异见 peak_client.TASK_LIST_KEYS 的注释。
     """
     return pc.task_list_app()
 
@@ -165,7 +165,7 @@ def run(check_only: bool = False) -> dict:
                 if aid == "001":
                     # 服务端对 001 不校验完成状态，0 也能直接领
                     log("claim-task-001", pc.claim_task("001"))
-                elif aid in ("005", "009", "047"):
+                elif aid in ("005", "009"):
                     # 由领奖接口校验真实通关条件，不用浏览上报替代游戏行为。
                     log(f"claim-task-{aid}", pc.claim_task(aid))
                 elif aid == "008":

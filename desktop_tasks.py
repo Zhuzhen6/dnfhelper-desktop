@@ -1,6 +1,9 @@
 """编年任务明细只保留界面所需字段。Created by 朱圳。"""
 
 
+OBSOLETE_TOPIC_TASK_ID = "047"
+
+
 def task_status(value, action_id):
     if not action_id:
         return "未提供"

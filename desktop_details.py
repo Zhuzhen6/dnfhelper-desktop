@@ -4,6 +4,7 @@ from tkinter import StringVar, ttk
 from desktop_storage import read_json
 from activity_config import load_config
 from activity_tasks import activity_task_rows
+from desktop_tasks import OBSOLETE_TOPIC_TASK_ID
 
 
 def snapshot_signature(directory):
@@ -27,7 +28,20 @@ def read_account_snapshot(directory):
             values.append(value if isinstance(value, dict) else {})
         except (OSError, ValueError):
             values.append({})
-    return values
+    session, result = values
+    # 旧结果会保留到下次执行，缓存中的失效任务也不能计入完成率。
+    if "tasks" in result:
+        result["tasks"] = [task for task in result["tasks"]
+                           if task.get("id") != OBSOLETE_TOPIC_TASK_ID]
+    obsolete_prefix = f"{OBSOLETE_TOPIC_TASK_ID} "
+    if "pending" in result:
+        result["pending"] = [message for message in result["pending"]
+                             if not str(message).startswith(obsolete_prefix)]
+    activity_tasks = result.get("activity_tasks", {})
+    if "chronicle" in activity_tasks:
+        activity_tasks["chronicle"] = [row for row in activity_tasks["chronicle"]
+                                       if not row["action"].startswith(obsolete_prefix)]
+    return session, result
 
 
 class AccountDetails:
