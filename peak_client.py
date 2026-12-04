@@ -27,6 +27,8 @@ urlencode 把空格编成 "+"，而服务端按原始报文校验签名，"+" �
 ----
 从 session.json 读取，不要硬编码。字段来源见 README。
 """
+from __future__ import annotations
+
 import base64
 import hashlib
 import hmac
@@ -40,7 +42,6 @@ import urllib.request
 HOST = "https://dzhu.qq.com"
 SECRET = "nKJH89hh@8yoHJ98y&IOhIUt9hbOh98ht"
 TGHAPPID = "1000045"
-APPID_TASK = "1000042"
 UA = ("Mozilla/5.0 (Linux; Android 11) AppleWebKit/537.36 (KHTML, like Gecko) "
       "Version/4.0 Chrome/83.0 Mobile Safari/537.36 "
       "GH_QQConnect GameHelper_1006/2104130004")
@@ -105,8 +106,8 @@ def sign(method: str, path: str, params: dict) -> str:
     return base64.b64encode(digest).decode()
 
 
-def call(method: str, path: str, extra: dict | None = None) -> dict:
-    params = dict(SESSION)
+def call(method: str, path: str, extra: dict | None = None, *, session: dict | None = None) -> dict:
+    params = dict(SESSION if session is None else session)
     params.update(extra or {})
     params["cRand"] = str(int(time.time() * 1000))
     params["tghappid"] = TGHAPPID

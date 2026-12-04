@@ -28,7 +28,6 @@
     python3 daily.py --check    # 只查状态，不做任何写操作
 """
 import json
-import os
 import sys
 import time
 

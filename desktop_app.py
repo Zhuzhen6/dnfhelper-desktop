@@ -2,8 +2,6 @@
 import os
 import re
 import shutil
-import subprocess
-import sys
 import time
 import tkinter as tk
 import uuid
@@ -11,7 +9,6 @@ import webbrowser
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
-from pathlib import Path
 from tkinter import messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 
@@ -21,7 +18,9 @@ from desktop_theme import COLORS, apply_theme, create_checkbox_images, fit_table
 from desktop_details import AccountDetails, read_account_snapshot, snapshot_signature
 from activity_dialog import show_activity_dialog
 from activity_config import load_config
-from desktop_process import launch_worker
+from activity_catalog import beijing_now
+from activity_chronicle import current_partner_status, read_partner_status
+from desktop_process import launch_worker, worker_log_path
 
 
 def load_accounts(path):
@@ -103,15 +102,17 @@ class DesktopApp:
         self.run_button.pack(side="right")
         self.select_all_button = ttk.Button(account_heading, text="全选", command=self.toggle_all_checked)
         self.select_all_button.pack(side="right", padx=6)
-        columns = ("name", "qq", "role", "level", "experience", "completion", "assistant_login", "web_login", "schedule", "status")
+        self.pair_button = ttk.Button(account_heading, text="配对编年史搭档", command=self.enqueue_chronicle_pairing)
+        self.pair_button.pack(side="right")
+        columns = ("name", "qq", "role", "level", "experience", "completion", "partner", "assistant_login", "web_login", "schedule", "status")
         table = ttk.Frame(account_panel, style="Surface.TFrame")
         table.pack(fill="both", expand=True)
         self.tree = ttk.Treeview(table, columns=columns, show="tree headings", selectmode="browse", height=4)
         self.tree.column("#0", width=48, minwidth=48, stretch=False, anchor="center")
         self.tree.heading("#0", text="勾选", command=self.toggle_all_checked)
         self.checkbox_images = create_checkbox_images(self.root)
-        for column, title, width in zip(columns, ("备注", "QQ", "角色", "编年", "经验", "任务", "助手登录", "网页授权", "定时", "状态"),
-                                        (95, 100, 105, 55, 60, 65, 90, 90, 65, 155)):
+        for column, title, width in zip(columns, ("备注", "QQ", "角色", "编年", "经验", "任务", "搭档", "助手登录", "网页授权", "定时", "状态"),
+                                        (95, 100, 105, 55, 60, 65, 80, 90, 90, 65, 155)):
             self.tree.heading(column, text=title, anchor="w")
             self.tree.column(column, width=width, minwidth=36, anchor="w")
         fit_table_columns(self.tree)
@@ -154,6 +155,13 @@ class DesktopApp:
         self.tree.bind("<Shift-F10>", self.show_account_menu_keyboard)
         self.refresh()
         self.log(f"数据目录：{directory}")
+        month = beijing_now().strftime("%Y-%m")
+        for account in self.accounts:
+            _, session, result, _, partner_status = self.account_snapshots[account["id"]]
+            if (all(session.get(key) for key in ("uin", "userId", "token"))
+                    and not result.get("auth_expired")
+                    and current_partner_status(partner_status, session, month) is None):
+                self.enqueue(account, "details")
         root.after(500, self.tick)
 
     def account_path(self, account):
@@ -163,6 +171,7 @@ class DesktopApp:
         write_json(self.directory / "accounts.json", self.accounts)
 
     def refresh(self):
+        month = beijing_now().strftime("%Y-%m")
         self.checked_accounts.intersection_update(account["id"] for account in self.accounts)
         identifiers = {account["id"] for account in self.accounts}
         for identifier in self.tree.get_children():
@@ -183,16 +192,19 @@ class DesktopApp:
                     web_login = "已失效，请扫码" if rejected else "已保存，待验证" if settings["web_cookie"] else "未授权"
                 except (OSError, ValueError):
                     web_login = "读取失败"
-                self.account_snapshots[account["id"]] = (signature, session, result, web_login)
+                partner_status = read_partner_status(directory)
+                self.account_snapshots[account["id"]] = (signature, session, result, web_login, partner_status)
             else:
-                _, session, result, web_login = cached
+                _, session, result, web_login, partner_status = cached
             assistant_login = "已失效" if result.get("auth_expired") else "已登录" if all(session.get(key) for key in ("uin", "userId", "token")) else "未登录"
             tasks = result.get("tasks", [])
             completion = f"{sum(task.get('my_status') == '已领取' for task in tasks)}/{len(tasks)}" if "tasks" in result else "待查询"
+            paired = current_partner_status(partner_status, session, month)
+            partner = {True: "已配对", False: "未配对", None: "待查询"}[paired]
             values = (
                 account["name"], session.get("uin") or "未登录", session.get("roleName") or "待同步",
                 result.get("level") or "—", result.get("exp_total") if result.get("exp_total") is not None else "—",
-                completion, assistant_login, web_login, account["time"] if account["enabled"] else "未启用",
+                completion, partner, assistant_login, web_login, account["time"] if account["enabled"] else "未启用",
                 self.statuses.get(account["id"], "登录已过期" if result.get("auth_expired") else "待执行" if session else "请扫码登录"))
             identifier = account["id"]
             if self.tree.exists(identifier):
@@ -220,6 +232,7 @@ class DesktopApp:
         else:
             self.checked_summary_label.pack_forget()
         self.run_button.configure(state="normal" if count else "disabled")
+        self.pair_button.configure(state="normal" if len(self.accounts) >= 2 and not self.is_pairing() else "disabled")
 
     def update_selection(self, event=None):
         selected = self.selected_accounts()
@@ -344,8 +357,13 @@ class DesktopApp:
             return None
         return selected[0]
 
+    def is_pairing(self):
+        return ((self.current and self.current[1] == "pair")
+                or any(action == "pair" for _, action in self.queue))
+
     def is_busy(self, account):
-        return ((self.current and self.current[0]["id"] == account["id"])
+        return (self.is_pairing()
+                or (self.current and self.current[0]["id"] == account["id"])
                 or any(queued[0]["id"] == account["id"] for queued in self.queue))
 
     def account_dialog(self, account):
@@ -489,6 +507,25 @@ class DesktopApp:
         for account in accounts:
             self.enqueue(account, action)
 
+    def enqueue_chronicle_pairing(self):
+        if self.updating or self.is_pairing():
+            return
+        if self.adding_account:
+            self.log("请等待扫码添加完成，再配对编年史搭档。")
+            return
+        accounts = []
+        for account in self.accounts:
+            session, _ = read_account_snapshot(self.account_path(account))
+            if all(session.get(key) for key in ("uin", "userId", "token")):
+                accounts.append(account)
+        if len(accounts) < 2:
+            self.log("配对编年史搭档至少需要两个已扫码登录的本机账户。")
+            return
+        self.queue.append((accounts[0], "pair"))
+        self.log("已安排本机编年史搭档配对，将按添加顺序处理当前没有搭档的账户。")
+        self.start_next()
+        self.update_checked_controls()
+
     def enqueue(self, account, action):
         if self.updating:
             self.log("正在更新，暂不启动任务。")
@@ -516,13 +553,14 @@ class DesktopApp:
             self.offset = 0
             self.cancelled = False
             self.launch_future = self.worker_launcher.submit(launch_worker, self.account_path(account), action)
-            if action != "details":
+            if action not in ("details", "pair"):
                 self.statuses[account["id"]] = "正在启动"
             self.refresh()
         except (OSError, RuntimeError) as error:
             self.current = None
-            self.schedule_retry_after[account["id"]] = time.monotonic() + 60
-            self.statuses[account["id"]] = "启动失败"
+            if action != "pair":
+                self.schedule_retry_after[account["id"]] = time.monotonic() + 60
+                self.statuses[account["id"]] = "启动失败"
             self.log(f"启动失败：{type(error).__name__}")
             self.finish_account_addition(account, False)
             self.refresh()
@@ -537,13 +575,16 @@ class DesktopApp:
             self.process = future.result()
             if self.cancelled or self.closing:
                 self.process.terminate()
+            elif action == "pair":
+                self.log("正在配对本机编年史搭档")
             elif action != "details":
                 self.statuses[account["id"]] = {"login": "等待扫码", "run": "执行中", "check": "检查中"}[action]
                 self.log(f"{account['name']}：{self.statuses[account['id']]}")
         except OSError as error:
             self.process = self.current = None
-            self.schedule_retry_after[account["id"]] = time.monotonic() + 60
-            self.statuses[account["id"]] = "启动失败"
+            if action != "pair":
+                self.schedule_retry_after[account["id"]] = time.monotonic() + 60
+                self.statuses[account["id"]] = "启动失败"
             self.log(f"启动失败：{type(error).__name__}")
             self.finish_account_addition(account, False)
         if self.process and not self.cancelled and not self.closing and action == "run" and is_due(account, datetime.now()):
@@ -556,7 +597,8 @@ class DesktopApp:
             self.refresh()
 
     def read_output(self):
-        path = self.account_path(self.current[0]) / "current.log"
+        account, action = self.current
+        path = worker_log_path(self.account_path(account), action)
         try:
             with path.open("rb") as stream:
                 stream.seek(self.offset)
@@ -610,18 +652,20 @@ class DesktopApp:
                               "完成" if code == 0 else
                               "有待处理项目，请查看日志" if code == 1 and action != "login" else
                               "失败，请查看日志或重新登录")
-                    if action != "login" and code == 1 and not self.cancelled:
+                    if action not in ("login", "pair") and code == 1 and not self.cancelled:
                         try:
                             result = read_json(self.account_path(account) / "result.json")
                             if result.get("auth_expired"):
                                 status = "登录已过期，请扫码更新"
                         except (OSError, ValueError):
                             pass
-                    if action != "details" or code != 0:
+                    if action == "pair":
+                        self.log(f"本机编年史搭档配对：{status}")
+                    elif action != "details" or code != 0:
                         self.statuses[account["id"]] = f"{datetime.now():%H:%M} {status}"
                     elif any(word in self.statuses.get(account["id"], "") for word in ("登录已过期", "扫码更新", "刷新任务", "任务详情已刷新")):
                         self.statuses.pop(account["id"], None)
-                    if action != "details" or code != 0 or self.cancelled:
+                    if action != "pair" and (action != "details" or code != 0 or self.cancelled):
                         self.log(f"{account['name']}：{status}")
                     login_account = self.finish_account_addition(account, action == "login" and code == 0 and not self.cancelled)
                     for filename in ("qq_oauth.json", "qr_state.json", "qr_login.png"):
@@ -643,7 +687,10 @@ class DesktopApp:
                     if (self.account_path(account) / "session.json").exists():
                         self.enqueue(account, "run")
             self.start_next()
-            running = self.current[0]['name'] if self.current and self.current[1] != "details" else '无'
+            running = "无"
+            if self.current and self.current[1] != "details":
+                account, action = self.current
+                running = "编年史搭档配对" if action == "pair" else account["name"]
             waiting = sum(action != "details" for _, action in self.queue)
             self.notice.set(f"运行中：{running}    排队：{waiting}    当前电脑时间：{now:%Y-%m-%d %H:%M:%S}")
         except (OSError, ValueError, tk.TclError) as error:
@@ -652,7 +699,9 @@ class DesktopApp:
             self.root.after(500, self.tick)
 
     def stop(self):
-        for account, _ in self.queue:
+        for account, action in self.queue:
+            if action == "pair":
+                continue
             self.statuses[account["id"]] = "已取消排队"
             # 停止后当天不再自动入队，次日照常执行。
             if account["enabled"]:

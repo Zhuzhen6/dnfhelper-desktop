@@ -4,6 +4,7 @@ import re
 import sys
 from pathlib import Path
 
+from desktop_process import worker_log_path
 from desktop_storage import read_json, write_json
 
 
@@ -53,7 +54,7 @@ def run_worker(directory, action):
     directory = Path(directory).resolve()
     os.environ["DNFHELPER_ACCOUNT_DIR"] = str(directory)
     original_stdout, original_stderr = sys.stdout, sys.stderr
-    with open(directory / "current.log", "w", encoding="utf-8", buffering=1) as stream:
+    with worker_log_path(directory, action).open("w", encoding="utf-8", buffering=1) as stream:
         sys.stdout = sys.stderr = SafeOutput(stream, directory)
         try:
             if action == "login":
@@ -68,6 +69,10 @@ def run_worker(directory, action):
                     return code
                 sys.argv = ["login_new_account.py"]
                 return login_new_account.main()
+            if action == "pair":
+                from activity_chronicle import pair_local_chronicle_accounts
+                from peak_client import call
+                return pair_local_chronicle_accounts(directory.parent.parent, call)
             if action not in ("run", "check", "details"):
                 raise ValueError("不支持的操作")
             from activity_runner import run_activities

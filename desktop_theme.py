@@ -57,9 +57,10 @@ def apply_theme(root):
     """使用系统中文字体，保证 Windows 与预览环境都能正常显示。"""
     families = set(tkfont.families(root))
     candidates = ("PingFang SC", "Helvetica Neue", "Arial Unicode MS") if root.tk.call("tk", "windowingsystem") == "aqua" else ("Microsoft YaHei UI", "Segoe UI", "Arial Unicode MS")
-    family = next((name for name in candidates if name in families), tkfont.nametofont("TkDefaultFont", root).cget("family"))
+    default_font = tkfont.Font(root=root, name="TkDefaultFont", exists=True)
+    family = next((name for name in candidates if name in families), default_font.cget("family"))
     for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont"):
-        tkfont.nametofont(name, root).configure(family=family, size=11)
+        tkfont.Font(root=root, name=name, exists=True).configure(family=family, size=11)
     root.configure(background=COLORS["background"])
     # 不设置 *Font：Tk 的全局选项会覆盖 ttk 标题和正文的字体层级。
     style = ttk.Style(root)

@@ -2,6 +2,7 @@
 from tkinter import StringVar, ttk
 
 from desktop_storage import read_json
+from activity_chronicle import PARTNER_STATUS_FILE
 from activity_config import load_config
 from activity_tasks import activity_task_rows
 from desktop_tasks import OBSOLETE_TOPIC_TASK_ID
@@ -10,7 +11,7 @@ from desktop_tasks import OBSOLETE_TOPIC_TASK_ID
 def snapshot_signature(directory):
     """原子替换后的文件元数据变化才重新读取和解密。"""
     values = []
-    for filename in ("session.json", "result.json", "activity_settings.json"):
+    for filename in ("session.json", "result.json", "activity_settings.json", PARTNER_STATUS_FILE):
         try:
             metadata = (directory / filename).stat()
             values.append((metadata.st_mtime_ns, metadata.st_ctime_ns, metadata.st_size, metadata.st_ino))

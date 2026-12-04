@@ -24,6 +24,8 @@ application/x-www-form-urlencoded 明文发过去，服务端同样解析。
     045 进入圈子详细页    → circle_detail_full() + circle_momentlist_full()
     角色列表              → chat_roles()
 """
+from __future__ import annotations
+
 import gzip
 import json
 import os
@@ -209,23 +211,9 @@ def browse_one_moment() -> dict:
 
 # ---- 圈子（045）----
 
-def circle_detail(cle_id: str = "4716") -> dict:
-    """圈子详情。"""
-    return post("/circle/detail", {"gameId": GAME_ID, "cleId": cle_id})
-
-
 def circle_talent(cle_id: str = "4716") -> dict:
     """圈子达人榜（进详情页时并发发出）。"""
     return post("/circle/getcircletalent", {"gameId": GAME_ID, "cleId": cle_id})
-
-
-def circle_momentlist(cle_id: str = "4716", **kw) -> dict:
-    """圈子动态列表。"""
-    p = {"gameId": GAME_ID, "tagId": "0", "fromTime": "0", "fromId": "0",
-         "cleId": cle_id, "fromIds": "", "labels": "", "sortType": "2",
-         "page": "", "apiVersion": "1", "cornerVersion": "v2"}
-    p.update(kw)
-    return post("/circle/momentlist", p)
 
 
 def circle_detail_full(cle_id: str = "4716") -> dict:
@@ -240,25 +228,6 @@ def circle_momentlist_full(cle_id: str = "4716", **kw) -> dict:
          "apiVersion": "1", "cornerVersion": "v2"}
     p.update(kw)
     return _full_post("/circle/momentlist", p, game_id=GAME_ID)
-
-
-# ---- 话题（047）----
-
-def topic_momentlist(topic_id: str, role_id: str = "", **kw) -> dict:
-    """话题动态列表。
-
-    App 进话题页会连发两条：先 sortType=100 + roleId=<uniqueRoleId>，
-    再 sortType=2 + roleId=0 取列表。
-    """
-    base = {"fromTime": "0", "fromId": "0", "topicId": str(topic_id),
-            "apiVersion": "1", "cornerVersion": "v2"}
-    first = dict(base, roleId=str(role_id or S.get("uniqueRoleId", "")),
-                 sortType="100")
-    second = dict(base, fromIds="", sortType="2", roleId="0", page="")
-    first.update(kw)
-    second.update(kw)
-    return {"head": _full_post("/moment/topicmomentlist", first),
-            "list": _full_post("/moment/topicmomentlist", second)}
 
 
 if __name__ == "__main__":

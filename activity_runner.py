@@ -32,12 +32,14 @@ def run_activities(directory, check_only=False, details_only=False):
             def execute():
                 if key == "chronicle":
                     import daily
-                    from activity_chronicle import run_chronicle_extras
+                    import peak_client as pc
+                    from activity_chronicle import refresh_partner_status, run_chronicle_extras
+                    run_step(summary, "查询编年史搭档",
+                             lambda: refresh_partner_status(directory, pc.call, session), quiet_success=True)
                     if details_only:
                         tasks = daily.merged_tasks()
                         summary["tasks"] = normalize_tasks(tasks)
                         summary["tasks_updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                        import peak_client as pc
                         from activity_http import ensure_success
                         top = ensure_success(pc.call("POST", "/yoyo/dnf/getuseractivitytopinfo")).get("data", {})
                         summary["exp_total"] = top.get("totalExp")
