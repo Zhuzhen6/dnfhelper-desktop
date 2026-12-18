@@ -347,7 +347,6 @@ class QueryCell:
     uin: str
     text: str = "查询中"
     pending: bool = False
-    due: float = 0
 
 
 class AccountQueries:
@@ -403,19 +402,14 @@ class AccountQueries:
         self.jobs[cell.kind].put(cell)
 
     def poll(self):
-        now = time.monotonic()
+        """只接收后台结果，不根据时间发起查询。"""
         changed = False
-        for cell in self.cells.values():
-            if not cell.pending and now >= cell.due:
-                self.request(cell)
-                changed = True
         while not self.results.empty():
             cell, value, status = self.results.get_nowait()
             if not cell.pending:
                 continue  # 原账户已删除或已切换，不写回迟到的结果。
             cell.pending = False
             cell.text = status
-            cell.due = now + (300 if status == "重试" else 1800)
             changed = True
             if value is not None and cell.directory.is_dir():
                 _, _, file, field = SERVICES[cell.kind]

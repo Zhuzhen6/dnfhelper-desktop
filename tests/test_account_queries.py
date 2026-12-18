@@ -63,15 +63,19 @@ class AccountQueriesTests(TestCase):
         for file in (cd.CREDIT_RESULT_FILE, cd.DIAMOND_RESULT_FILE):
             self.assertNotIn("raw", read_json(self.directory / file))
 
-    def test_failures_are_independent_and_retry_automatically(self):
+    def test_failure_waits_for_manual_retry(self):
         self.authorize()
         self.credit.side_effect = TimeoutError()
         self.values()
         self.assertEqual(self.finish(), ("重试", "2027-01-23"))
         self.credit.side_effect = None
         with patch("credit_diamond.time.monotonic", return_value=time.monotonic() + 310):
-            self.queries.poll()
+            self.assertFalse(self.queries.poll())
+        self.assertEqual(self.finish(), ("重试", "2027-01-23"))
+        self.credit.assert_called_once()
+        self.queries.request(self.queries.cells[self.directory, "credit"])
         self.assertEqual(self.finish(), ("0", "2027-01-23"))
+        self.assertEqual(self.credit.call_count, 2)
         self.diamond.assert_called_once()
 
     def test_denied_grant_does_not_affect_other_query(self):
@@ -92,15 +96,16 @@ class AccountQueriesTests(TestCase):
         self.credit.assert_not_called()
         self.diamond.assert_not_called()
 
-    def test_login_missing_and_periodic_refresh(self):
+    def test_login_missing_and_no_periodic_refresh(self):
         self.assertEqual(self.queries.values(self.directory, None), ("—", "—"))
         self.authorize()
         self.values()
         self.finish()
         with patch("credit_diamond.time.monotonic", return_value=time.monotonic() + 1801):
-            self.queries.poll()
-        self.finish()
-        self.assertEqual((self.credit.call_count, self.diamond.call_count), (2, 2))
+            self.assertFalse(self.queries.poll())
+        self.assertEqual(self.finish(), ("0", "2027-01-23"))
+        self.credit.assert_called_once()
+        self.diamond.assert_called_once()
 
     def test_deleted_account_does_not_reappear(self):
         self.authorize()
