@@ -1,27 +1,33 @@
-"""当前活动目录；结束后不再展示和执行。Created by 朱圳。"""
+"""桌面活动目录。统一按北京时间判断开放期。"""
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-
+BEIJING = ZoneInfo("Asia/Shanghai")
 ACTIVITIES = {
     "chronicle": ("编年有礼与搭档奖励", "", "https://dzhu.qq.com/fe/dnf/calculation4.0/"),
-    "assistant_event": ("米歇尔的审判", "2026-11-08 23:59:59", "https://dzhu.qq.com/fe/dnf/activity_template/"),
     "phone": ("绑定手机月度领奖", "2029-03-31 23:59:59", "https://dnf.qq.com/cp/a20230817info/"),
-    "landing": ("官网落地页活动", "2026-11-25 18:00:00", "https://dnf.qq.com/cp/celebration/index.html"),
-    "jinggai": ("井盖杯强者之路", "2026-11-15 23:59:59", "https://dnf.qq.com/cp/a20261015covers3/index.html"),
-    "recall": ("回流引导秘籍", "2026-11-26 23:59:59", "https://dnf.qq.com/cp/a20260107guide/"),
+    "wegame26": ("WeGame 福利嘉年华", "2026-12-23 23:59:59", "https://dnf.qq.com/cp/a20261102wegame/index.html"),
+    "arena26": ("井盖杯挑战赛", "2026-12-27 23:59:59", "https://dnf.qq.com/cp/a20261126covers/index.html"),
+    "festival26": ("官网嘉年华盛典", "2027-01-06 18:00:00", "https://dnf.qq.com/cp/celebration/index.html"),
+    "guide26": ("嘉年华回流引导秘籍", "2027-04-23 23:59:59", "https://dnf.qq.com/cp/a20260107guide/"),
 }
+STARTS = {
+    "wegame26": "2026-12-01 10:00:00",
+    "arena26": "2026-11-26 10:00:00",
+    "festival26": "2026-11-26 10:00:00",
+    "guide26": "2026-11-26 00:00:00",
+}
+WEB_ACTIVITIES = frozenset(ACTIVITIES) - {"chronicle"}
 
-
-WEB_ACTIVITIES = frozenset({"phone", "landing", "jinggai", "recall"})
 
 def beijing_now():
-    return datetime.now(ZoneInfo("Asia/Shanghai"))
+    return datetime.now(BEIJING)
 
 
 def available_activities(now=None):
     clock = now or beijing_now()
     if clock.tzinfo is not None:
-        clock = clock.astimezone(ZoneInfo("Asia/Shanghai")).replace(tzinfo=None)
-    return {key: value for key, value in sorted(ACTIVITIES.items(), key=lambda item: (bool(item[1][1]), item[1][1]))
-            if not value[1] or clock <= datetime.strptime(value[1], "%Y-%m-%d %H:%M:%S")}
+        clock = clock.astimezone(BEIJING)
+    stamp = clock.strftime("%Y-%m-%d %H:%M:%S")
+    return {key: item for key, item in ACTIVITIES.items()
+            if STARTS.get(key, "") <= stamp and (not item[1] or stamp <= item[1])}

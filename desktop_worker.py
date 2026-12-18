@@ -2,8 +2,10 @@
 import os
 import re
 import sys
+from datetime import datetime
 from pathlib import Path
 
+from activity_http import ActivityError
 from desktop_process import worker_log_path
 from desktop_storage import read_json, write_json
 
@@ -18,7 +20,7 @@ class SafeOutput:
     def write(self, message):
         message = re.sub(r"https?://[^\s\"'<>]+", "[接口地址已隐藏]", message)
         message = re.sub(
-            r"(?i)((?:access_?token|token|openid|appOpenid|pay_token|pfkey|qrsig)"
+            r"(?i)((?:access_?token|token|skey|openkey|openid|appOpenid|pay_token|pfkey|qrsig)"
             r"[\"']?\s*[:=]\s*[\"']?)[^\s,\"'}]+", r"\1[已隐藏]", message)
         def redact(value, key=""):
             nonlocal message
@@ -50,6 +52,39 @@ class SafeOutput:
         self.stream.flush()
 
 
+def save_summary(directory, summary, action):
+    """单项执行只覆盖该项；只读检查保留上次实际执行结果。"""
+    path = directory / "result.json"
+    try:
+        previous = read_json(path)
+        if not isinstance(previous, dict):
+            previous = {}
+    except (ValueError, OSError):
+        previous = {}
+    run = action == "run" or action.startswith("run:")
+    completed = {item["id"] for item in summary["activities"]}
+    if "chronicle" not in completed:
+        for key in ("tasks", "tasks_updated_at", "exp_total", "level", "auth_expired"):
+            if key in previous:
+                summary[key] = previous[key]
+    if previous.get("web_auth_fingerprint") == summary["web_auth_fingerprint"]:
+        if not summary.get("web_verified") and not summary.get("web_auth_expired"):
+            for field in ("web_auth_expired", "web_verified"):
+                if field in previous:
+                    summary[field] = previous[field]
+    tasks = previous.get("activity_tasks", {})
+    history = previous.get("history", [])
+    if run and completed:
+        current = summary.get("activity_tasks", {})
+        tasks.update(current)
+        entry = {"at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                 "activities": summary["activities"],
+                 "pending": len(summary["pending"])}
+        history = [entry, *history[:29]]
+    summary.update(activity_tasks=tasks, history=history)
+    write_json(path, summary, secret=True)
+
+
 def run_worker(directory, action):
     directory = Path(directory).resolve()
     os.environ["DNFHELPER_ACCOUNT_DIR"] = str(directory)
@@ -68,30 +103,47 @@ def run_worker(directory, action):
                 if code:
                     return code
                 sys.argv = ["login_new_account.py"]
-                return login_new_account.main()
+                code = login_new_account.main()
+                if code:
+                    return code
+                from activity_login import finish_website_login
+                print("助手已登录，正在验证同一 QQ 的官网授权…")
+                (directory / "qr_login.png").unlink(missing_ok=True)
+                try:
+                    if finish_website_login(directory, qq_login.S):
+                        print("助手与官网均已登录。")
+                    else:
+                        print("未确认官网授权，可选择补充授权。")
+                except Exception as error:
+                    print(f"官网验证未完成（{type(error).__name__}），助手登录已保留。")
+                return 0
+            if action == "verify":
+                from activity_login import finish_website_login
+                try:
+                    if finish_website_login(directory, None):
+                        print("官网授权已验证。")
+                except Exception as error:
+                    print(f"官网授权待验证（{type(error).__name__}）。")
+                action = "check"
             if action == "pair":
                 from activity_chronicle import pair_local_chronicle_accounts
                 from peak_client import call
                 return pair_local_chronicle_accounts(directory.parent.parent, call)
-            if action not in ("run", "check", "details"):
+            command, separator, single = action.partition(":")
+            if command not in ("run", "check", "details") or (separator and (not single or command != "run")):
                 raise ValueError("不支持的操作")
             from activity_runner import run_activities
-            summary = run_activities(directory, check_only=action != "run", details_only=action == "details")
-            if action == "details":
-                try:
-                    previous = read_json(directory / "result.json")
-                    summary["activity_tasks"] = previous.get("activity_tasks", {})
-                    if previous.get("web_auth_fingerprint") == summary["web_auth_fingerprint"]:
-                        summary["web_auth_expired"] = previous.get("web_auth_expired", False)
-                except (OSError, ValueError):
-                    pass
-            # 接口明细可能回显凭证，结果与日志一样作为敏感文件保存。
-            write_json(directory / "result.json", summary, secret=True)
+            summary = run_activities(directory, check_only=command != "run",
+                                     details_only=command == "details", only=single or None)
+            save_summary(directory, summary, action)
             if action != "details":
                 print(f"经验：{summary.get('exp_total')}，等级：{summary.get('level', '未知')}")
             for pending in summary["pending"]:
                 print(pending)
             return 1 if summary["pending"] else 0
+        except ActivityError as error:
+            print(f"操作未完成：{error}")
+            return 2
         except SystemExit as error:
             print(f"操作未完成：{error}")
             return 2

@@ -8,18 +8,24 @@ from datetime import datetime
 from hashlib import sha256
 
 
-def run_activities(directory, check_only=False, details_only=False):
+def run_activities(directory, check_only=False, details_only=False, only=None):
     config = load_config(directory)
+    catalog = available_activities()
+    if only is not None:
+        if only not in catalog or only not in config["enabled"]:
+            raise ActivityError("活动已经结束或未勾选，请重新查看活动配置")
+        config["enabled"] = [only]
     if details_only:
         check_only = True
         config = {**config, "enabled": ["chronicle"]}
     session = read_json(directory / "session.json")
     if any(not session.get(key) for key in ("userId", "uin", "token")):
         raise ActivityError("助手登录态字段不完整，请重新扫码")
+    if not check_only and not catalog.keys() & set(config["enabled"]):
+        raise ActivityError("当前没有可领取的活动，请在活动配置中勾选")
     http = ActivityHttp()
     summary = {"actions": [], "pending": [], "exp_total": None, "activities": []}
     summary["web_auth_fingerprint"] = sha256(config["web_cookie"].encode()).hexdigest()
-    catalog = available_activities()
     try:
         for key in catalog:
             if key not in config["enabled"]:
@@ -59,10 +65,9 @@ def run_activities(directory, check_only=False, details_only=False):
                     if tasks is not None:
                         summary["tasks"] = normalize_tasks(tasks)
                         summary["tasks_updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                elif key == "assistant_event":
-                    from activity_assistant import run_assistant_event
-                    run_assistant_event(http, session, config, summary, check_only)
-                elif key in ("phone", "landing", "jinggai", "recall"):
+                elif summary.get("web_auth_expired"):
+                    raise ActivityError("网页授权已过期，跳过本活动，请重新扫码")
+                else:
                     from activity_ide import IdeActivity
                     IdeActivity(http, key, url, session, config).run(summary, check_only)
             run_step(summary, "只读查询任务详情" if details_only else name, execute, quiet_success=details_only)

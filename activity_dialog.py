@@ -4,6 +4,7 @@ import webbrowser
 from tkinter import messagebox, ttk
 
 from activity_catalog import WEB_ACTIVITIES, available_activities
+from activity_login import website_status
 from activity_config import load_config, save_config, save_web_authorization
 from desktop_storage import read_json
 from desktop_theme import COLORS, create_checkbox_images
@@ -26,7 +27,7 @@ def show_activity_dialog(parent, directory, name, on_change=None):
     heading.pack(fill="x")
     ttk.Label(heading, text="活动配置", style="Title.TLabel").pack(side="left")
     ttk.Label(heading, text=name, style="Badge.TLabel").pack(side="right", pady=8)
-    ttk.Label(window, text="勾选活动并保存，手动执行与每日定时共用以下设置。",
+    ttk.Label(window, text="首次官网授权后默认全选，手动领奖和每日定时共用设置。",
               style="Muted.TLabel").pack(anchor="w", padx=24, pady=(8, 16))
     footer = ttk.Frame(window, padding=(24, 12, 24, 16))
     footer.pack(side="bottom", fill="x")
@@ -34,6 +35,9 @@ def show_activity_dialog(parent, directory, name, on_change=None):
     content.pack(fill="both", expand=True, padx=16)
     canvas = tk.Canvas(content, background=COLORS["background"], highlightthickness=0,
                        borderwidth=0, yscrollincrement=20)
+    scroll = ttk.Scrollbar(content, orient="vertical", command=canvas.yview)
+    scroll.pack(side="right", fill="y")
+    canvas.configure(yscrollcommand=scroll.set)
     canvas.pack(side="left", fill="both", expand=True)
     panel = ttk.Frame(canvas, padding=16, style="Panel.TFrame")
     panel_item = canvas.create_window((0, 0), window=panel, anchor="nw")
@@ -57,14 +61,19 @@ def show_activity_dialog(parent, directory, name, on_change=None):
     def authorization_text():
         if not config["web_cookie"]:
             return "○ 未授权 · 官网类活动需扫码授权"
+        try:
+            result = read_json(directory / "result.json")
+        except (OSError, ValueError):
+            result = {}
+        state = website_status(config, result)
         updated = config["web_authorized_at"]
-        return "✓ 授权已保存，待验证" + (f" · {updated}" if updated else " · 已保存")
+        return f"官网授权{state}" + (f" · {updated}" if updated else "")
 
     authorization_status = tk.StringVar(value=authorization_text())
     authorization = ttk.Frame(panel, style="Surface.TFrame")
     authorization.pack(fill="x", pady=(0, 14))
     authorization_label = ttk.Label(authorization, textvariable=authorization_status, style="Hint.TLabel",
-                                    foreground="#23834B" if config["web_cookie"] else COLORS["muted"])
+                                    foreground=COLORS["muted"])
     authorization_label.pack(side="left")
 
     def authorize_web():
@@ -81,10 +90,10 @@ def show_activity_dialog(parent, directory, name, on_change=None):
             target, target_name = save_web_authorization(directory, cookie)
             if target == directory:
                 config.update(load_config(target))
-                authorization_status.set(authorization_text())
-                authorization_label.configure(foreground="#23834B")
-            else:
-                authorization_status.set(authorization_text())
+                for key, variable in variables.items():
+                    if key in WEB_ACTIVITIES and key in config["enabled"]:
+                        variable.set(True)
+            authorization_status.set(authorization_text())
             if on_change:
                 on_change()
             window.after(100, lambda: messagebox.showinfo(
@@ -132,15 +141,12 @@ def show_activity_dialog(parent, directory, name, on_change=None):
     update_select_all()
     ttk.Separator(panel).pack(fill="x", pady=12)
     lottery = tk.BooleanVar(value=config["lottery"])
-    recheckin = tk.BooleanVar(value=config["recheckin"])
-    for text, variable in (("使用现有免费抽奖次数（米歇尔、落地页）", lottery),
-                           ("使用米歇尔活动可用补签次数", recheckin)):
+    if variables.keys() & {"wegame26", "festival26"}:
         row = ttk.Frame(panel, style="Surface.TFrame")
         row.pack(fill="x", pady=2)
-        checkbox(row, text, variable)
-    ttk.Label(panel, text="区域与角色自动读取助手账户；活动到期后自动隐藏。\n"
-              "官网活动按官方页面当前绑定角色领奖；不满足资格的奖励会提示原因。",
-              style="Hint.TLabel", wraplength=710).pack(anchor="w", pady=(14, 0))
+        checkbox(row, "使用嘉年华免费抽奖次数", lottery)
+    ttk.Label(panel, text="沿用官网已绑定角色；首次领奖自动绑定助手角色。分享、浏览等任务需自行完成。",
+              style="Hint.TLabel", wraplength=710).pack(anchor="w", pady=(10, 12))
 
     def save():
         selected = [key for key, variable in variables.items() if variable.get()]
@@ -150,7 +156,7 @@ def show_activity_dialog(parent, directory, name, on_change=None):
         try:
             saved = load_config(directory)
             save_config(directory, {**saved, "enabled": selected,
-                                    "lottery": lottery.get(), "recheckin": recheckin.get()})
+                                    "lottery": lottery.get()})
             if on_change:
                 on_change()
             window.destroy()

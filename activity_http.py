@@ -8,7 +8,7 @@ from urllib.parse import urlparse
 import requests
 
 
-ALLOWED_HOSTS = {"comm.ams.game.qq.com", "dzhu.qq.com"}
+ALLOWED_HOSTS = {"comm.aci.game.qq.com", "comm.ams.game.qq.com", "x6m5.ams.game.qq.com", "dzhu.qq.com"}
 
 
 class ActivityError(Exception):

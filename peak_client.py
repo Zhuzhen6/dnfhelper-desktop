@@ -140,7 +140,7 @@ def call(method: str, path: str, extra: dict | None = None, *, session: dict | N
     if not isinstance(result, dict):
         raise ValueError("编年接口响应格式已变化")
     if any(str(result.get(key)) == "-30003" for key in ("returnCode", "result", "code")):
-        raise AssistantAuthError("助手登录已过期，请右键账户选择“扫码更新登录”")
+        raise AssistantAuthError("助手登录已过期，请右键账户选择“QQ 扫码双登”")
     return ensure_success(result)
 
 

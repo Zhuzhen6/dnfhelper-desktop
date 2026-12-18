@@ -1,16 +1,15 @@
 """扫码活动配置校验与加密保存。Created by 朱圳。"""
 import re
-import uuid
 from datetime import datetime
 
-from activity_catalog import ACTIVITIES
+from activity_catalog import ACTIVITIES, available_activities
 from activity_http import ActivityError, parse_cookie, require_cookie_identity
 from desktop_storage import read_json, write_json
 
 
-def default_config():
-    return {"enabled": ["chronicle"], "device_id": uuid.uuid4().hex,
-            "web_cookie": "", "web_authorized_at": "", "lottery": False, "recheckin": False}
+def default_config(cookie="", authorized_at=""):
+    return {"version": 2, "enabled": list(available_activities()) if cookie else ["chronicle"],
+            "web_cookie": cookie, "web_authorized_at": authorized_at, "lottery": False}
 
 
 def validate_config(config):
@@ -18,15 +17,16 @@ def validate_config(config):
         raise ValueError("活动配置必须为 JSON 对象")
     if set(config) - set(default_config()):
         raise ValueError("活动配置包含不支持的配置项")
-    result = {**default_config(), **config}
+    if config.get("version", 2) != 2:
+        raise ValueError("活动配置版本不匹配")
+    result = {**default_config(config.get("web_cookie", "")), **config}
     enabled = result["enabled"]
-    if not isinstance(enabled, list) or any(key not in ACTIVITIES for key in enabled) or len(set(enabled)) != len(enabled):
+    if (not isinstance(enabled, list)
+            or any(not isinstance(key, str) or key not in ACTIVITIES for key in enabled)
+            or len(set(enabled)) != len(enabled)):
         raise ValueError("活动列表包含未知或重复项目")
-    for key in ("lottery", "recheckin"):
-        if not isinstance(result[key], bool):
-            raise ValueError(f"{key} 必须为 true 或 false")
-    if not isinstance(result["device_id"], str) or not re.fullmatch(r"[a-fA-F0-9]{16,64}", result["device_id"]):
-        raise ValueError("设备标识无效")
+    if not isinstance(result["lottery"], bool):
+        raise ValueError("抽奖选项必须为 true 或 false")
     parse_cookie(result["web_cookie"])
     if not isinstance(result["web_authorized_at"], str):
         raise ValueError("授权时间格式无效")
@@ -37,11 +37,30 @@ def validate_config(config):
 
 def load_config(directory):
     path = directory / "activity_settings.json"
-    return validate_config(read_json(path)) if path.exists() else default_config()
+    if not path.exists():
+        return default_config()
+    data = read_json(path)
+    if isinstance(data, dict) and "version" not in data:
+        # 旧勾选和抽奖选项不跨期沿用。
+        data = default_config(data.get("web_cookie", ""), data.get("web_authorized_at", ""))
+    return validate_config(data)
 
 
 def save_config(directory, config):
     write_json(directory / "activity_settings.json", validate_config(config), secret=True)
+
+
+def save_account_authorization(directory, cookie):
+    """只允许给当前目录中的同一 QQ 保存官网授权。"""
+    account = read_json(directory / "session.json")
+    values = require_cookie_identity(cookie, account["uin"])
+    if not values.get("skey"):
+        raise ActivityError("官网未授予网页访问权限")
+    config = load_config(directory)
+    if not config["web_cookie"]:
+        config["enabled"] = list(available_activities())
+    save_config(directory, {**config, "web_cookie": cookie,
+                            "web_authorized_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")})
 
 
 def save_web_authorization(directory, cookie):
@@ -62,8 +81,6 @@ def save_web_authorization(directory, cookie):
             continue
         if str(session.get("uin", "")).lstrip("o0") != actual_qq:
             continue
-        config = load_config(target)
-        save_config(target, {**config, "web_cookie": cookie,
-                             "web_authorized_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")})
+        save_account_authorization(target, cookie)
         return target, account["name"]
     raise ActivityError("未找到该 QQ 对应的账户，请先扫码添加账户")

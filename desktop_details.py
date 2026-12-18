@@ -117,4 +117,36 @@ class AccountDetails:
         self.note.set(f"更新于 {result.get('tasks_updated_at', '未知')}，{pending} 项待处理。"
                       if "tasks" in result else "已列出所选活动计划；待查询不代表已完成。")
         if expired:
-            self.note.set("助手登录已过期，请右键账户选择“扫码更新登录”。")
+            self.note.set("助手登录已过期，请右键账户选择“QQ 扫码双登”。")
+
+
+def show_history(parent, account, directory):
+    """只展示当前账户最近 30 次执行的状态，不展示原始响应。"""
+    from tkinter import Toplevel
+    _, result = read_account_snapshot(directory)
+    window = Toplevel(parent)
+    window.title(f"执行记录 · {account['name']}")
+    window.transient(parent)
+    window.geometry("640x420")
+    panel = ttk.Frame(window, padding=16)
+    panel.pack(expand=True, fill="both")
+    history = result.get("history", [])
+    title = "最近 30 次执行" if history else "还没有执行记录"
+    ttk.Label(panel, text=title, style="Section.TLabel").pack(anchor="w", pady=(0, 10))
+    ttk.Button(panel, text="关闭", command=window.destroy).pack(side="bottom", anchor="e", pady=(10, 0))
+    tree = ttk.Treeview(panel, columns=("status",), show="tree headings")
+    tree.heading("#0", text="执行时间 / 活动", anchor="w")
+    tree.heading("status", text="结果", anchor="w")
+    tree.column("status", width=160, stretch=False)
+    scroll = ttk.Scrollbar(panel, orient="vertical", command=tree.yview)
+    tree.configure(yscrollcommand=scroll.set)
+    scroll.pack(side="right", fill="y")
+    tree.pack(fill="both", expand=True)
+    for index, entry in enumerate(history):
+        status = f"{entry['pending']} 项待处理" if entry["pending"] else "执行完成"
+        group = tree.insert("", "end", text=entry["at"], open=index == 0, values=(status,))
+        for item in entry["activities"]:
+            tree.insert(group, "end", text=item["name"], values=(item["status"],))
+    window.bind("<Escape>", lambda event: window.destroy())
+    window.grab_set()
+    return window

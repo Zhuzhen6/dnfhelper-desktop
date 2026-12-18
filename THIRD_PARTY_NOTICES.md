@@ -25,3 +25,7 @@
 ## 运行依赖
 
 requests：Apache-2.0；tzdata：Apache-2.0 / IANA 时区数据；Python/Tk 与 PyInstaller 按各自许可证分发。PyInstaller 的打包例外允许分发生成的可执行文件。
+
+## 桌面功能参考
+
+参考 [TimeEternal/dnf-helper](https://github.com/TimeEternal/dnf-helper/tree/b6dc6edc9f28c98e34f8836bc212a9fed8951d87) 的活动范围、登录与绑定交互。该项目采用 CC BY-NC-SA 4.0。本项目沿用原 Python 桌面程序实现，未打包其代码、配置文件、字体或图标。活动日期、任务与角色绑定流程以腾讯公开活动页和活动配置为准。

@@ -9,7 +9,7 @@ from urllib.parse import urlparse, urlunparse
 
 import requests
 
-from activity_http import ActivityError, parse_cookie, require_cookie_identity
+from activity_http import ActivityError
 from qq_login import hash33
 
 
@@ -26,6 +26,21 @@ def secure_login_url(url):
             or not valid_port or parsed.username or parsed.password):
         raise ActivityError(f"登录跳转地址不受支持（{parsed.hostname or '无域名'}），请重试")
     return urlunparse(parsed._replace(scheme="https", netloc=parsed.hostname))
+
+
+def website_grant(session):
+    """仅接受本次用户确认登录后由 QQ 签发、适用于官网的有效授权。"""
+    values = {}
+    for entry in session.cookies:
+        if (entry.name not in {"uin", "skey"} or not entry.domain_specified
+                or entry.domain.lstrip(".") != "qq.com" or entry.path != "/" or entry.is_expired()):
+            continue
+        if entry.name in values and values[entry.name] != entry.value:
+            raise ActivityError("网页登录身份不一致，请重新授权")
+        values[entry.name] = entry.value
+    if not values.get("skey") or not re.fullmatch(r"o?0*\d{5,20}", values.get("uin", "")):
+        return ""
+    return "; ".join(f"{key}={value}" for key, value in values.items())
 
 
 def collect_web_cookie(events, cancelled):
@@ -67,16 +82,10 @@ def collect_web_cookie(events, cancelled):
                     url = secure_login_url(url)
                     response = session.get(url, timeout=20, allow_redirects=False)
                     response.raise_for_status()
-                    cookie = "; ".join(f"{entry.name}={entry.value}" for entry in session.cookies
-                                       if entry.name in {"uin", "skey"} and entry.domain.lstrip(".") == "qq.com")
-                    if "skey=" in cookie:
-                        actual_qq = parse_cookie(cookie).get("uin", "").lstrip("o0")
-                        if not re.fullmatch(r"\d{5,20}", actual_qq):
-                            raise ActivityError("网页登录未返回有效 QQ，请重新扫码")
-                        values = require_cookie_identity(cookie, actual_qq)
-                        if values.get("skey"):
-                            events.put(("success", cookie))
-                            return
+                    cookie = website_grant(session)
+                    if cookie:
+                        events.put(("success", cookie))
+                        return
                     if not response.is_redirect:
                         break
                     url = requests.compat.urljoin(url, response.headers.get("Location", ""))
@@ -89,11 +98,12 @@ def collect_web_cookie(events, cancelled):
             raise ActivityError("扫码超时，请关闭后重试")
 
 
-def show_web_login(parent, on_success):
+def show_web_login(parent, on_success, account_name=None):
     window = tk.Toplevel(parent)
     window.title("扫码获取网页登录授权")
     window.geometry("420x400")
     window.transient(parent)
+    prompt = f"请使用「{account_name}」的 QQ 补充官网授权" if account_name else "请用手机 QQ 扫码，将自动匹配已添加账户"
     status = tk.StringVar(value="正在获取二维码…")
     ttk.Label(window, textvariable=status, wraplength=380).pack(padx=20, pady=20)
     preview = ttk.Label(window)
@@ -124,7 +134,7 @@ def show_web_login(parent, on_success):
                 try:
                     on_success(value)
                 except (ActivityError, ValueError, OSError):
-                    status.set("未更新授权：未找到对应账户或配置无法保存，请先添加该 QQ 账户后重试")
+                    status.set("授权未更新，请确认 QQ 与当前账户一致后关闭重试")
                     preview.configure(image="")
                     return
                 close()
@@ -133,12 +143,12 @@ def show_web_login(parent, on_success):
                 try:
                     preview.image = tk.PhotoImage(master=window, data=value)
                     preview.configure(image=preview.image)
-                    status.set("请用手机 QQ 扫码，将自动匹配已添加账户")
+                    status.set(prompt)
                 except tk.TclError:
                     status.set("二维码显示失败，请关闭后重试")
                     cancelled.set()
             else:
-                status.set(value)
+                status.set(prompt if kind == "status" and value.startswith("请用") else value)
         window.after(100, poll)
 
     ttk.Button(window, text="取消", command=close).pack(pady=16)

@@ -17,8 +17,10 @@ from desktop_storage import data_directory, read_json, write_json
 from desktop_theme import COLORS, apply_theme, create_checkbox_images, fit_table_columns, style_log
 from desktop_details import AccountDetails, read_account_snapshot, snapshot_signature
 from activity_dialog import show_activity_dialog
-from activity_config import load_config
-from activity_catalog import beijing_now
+from activity_config import load_config, save_account_authorization
+from activity_http import ActivityError
+from activity_login import merge_website_login, website_status
+from activity_catalog import available_activities, beijing_now
 from activity_chronicle import current_partner_status, read_partner_status
 from desktop_process import launch_worker, worker_log_path
 from credit_diamond import load_credit_result, load_diamond_result, show_query_dialog
@@ -61,6 +63,7 @@ class DesktopApp:
         self.statuses = {}
         self.checked_accounts = set()
         self.updating = False
+        self.awaiting_web = set()
         self.details_requested_at = {}
         self.schedule_retry_after = {}
         self.selected_identifier = None
@@ -84,7 +87,7 @@ class DesktopApp:
         self.overview = tk.StringVar()
         ttk.Label(header, textvariable=self.overview, style="Muted.TLabel").pack(side="left", padx=20, pady=(7, 0))
         ttk.Button(header, text="信用分 / 黑钻", command=self.query_credit_diamond).pack(side="right", padx=(0, 8))
-        ttk.Button(header, text="＋ 扫码添加", command=self.add_account).pack(side="right")
+        ttk.Button(header, text="＋ QQ 扫码双登", command=self.add_account).pack(side="right")
         workspace = ttk.Frame(frame)
         workspace.grid(row=2, column=0, sticky="nsew")
         workspace.columnconfigure(0, weight=1)
@@ -99,7 +102,7 @@ class DesktopApp:
         ttk.Label(account_heading, text="账户任务总览", style="Section.TLabel").pack(side="left")
         self.checked_summary = tk.StringVar(value="")
         self.checked_summary_label = ttk.Label(account_heading, textvariable=self.checked_summary, style="Hint.TLabel")
-        self.run_button = ttk.Button(account_heading, text="执行", style="Primary.TButton",
+        self.run_button = ttk.Button(account_heading, text="一键领奖", style="Primary.TButton",
                                      command=lambda: self.enqueue_selected("run"))
         self.run_button.pack(side="right")
         self.select_all_button = ttk.Button(account_heading, text="全选", command=self.toggle_all_checked)
@@ -119,7 +122,7 @@ class DesktopApp:
             self.tree.column(column, width=width, minwidth=36, anchor="w")
         fit_table_columns(self.tree)
         self.tree.pack(fill="both", expand=True)
-        self.empty_label = ttk.Label(table, text="还没有账户\n点击顶部“添加账户（扫码）”开始。",
+        self.empty_label = ttk.Label(table, text="还没有账户\n点击顶部“QQ 扫码双登”开始。",
                                      style="Hint.TLabel", justify="center")
         self.notice = tk.StringVar(value="就绪")
         log_panel = ttk.Frame(frame, style="Panel.TFrame", padding=(10, 8))
@@ -188,10 +191,7 @@ class DesktopApp:
                 session, result = read_account_snapshot(directory)
                 try:
                     settings = load_config(directory)
-                    from hashlib import sha256
-                    rejected = (result.get("web_auth_expired") and result.get("web_auth_fingerprint")
-                                == sha256(settings["web_cookie"].encode()).hexdigest())
-                    web_login = "已失效，请扫码" if rejected else "已保存，待验证" if settings["web_cookie"] else "未授权"
+                    web_login = website_status(settings, result)
                 except (OSError, ValueError):
                     web_login = "读取失败"
                 partner_status = read_partner_status(directory)
@@ -239,7 +239,7 @@ class DesktopApp:
                 self.checked_summary_label.pack(side="left", padx=12)
         else:
             self.checked_summary_label.pack_forget()
-        self.run_button.configure(state="normal" if count else "disabled")
+        self.run_button.configure(state="normal" if self.accounts else "disabled")
         self.pair_button.configure(state="normal" if len(self.accounts) >= 2 and not self.is_pairing() else "disabled")
 
     def update_selection(self, event=None):
@@ -314,9 +314,22 @@ class DesktopApp:
         # 弹菜单不切换账户，避免同步读凭证、重建详情及触发自动查询。
         menu = tk.Menu(self.tree, tearoff=False)
         menu.add_command(label="执行此账户", command=lambda: self.run_account_menu_action(identifier, "run"))
+        single = tk.Menu(menu, tearoff=False)
+        try:
+            account = next(item for item in self.accounts if item["id"] == identifier)
+            enabled = load_config(self.account_path(account))["enabled"]
+        except (OSError, ValueError, StopIteration):
+            enabled = []
+        for key, (title, _, _) in available_activities().items():
+            if key in enabled:
+                single.add_command(label=title, command=lambda key=key: self.run_account_menu_action(identifier, "run:" + key))
+        if single.index("end") is None:
+            single.add_command(label="请先在活动配置中勾选", state="disabled")
+        menu.add_cascade(label="单独执行", menu=single)
+        menu.add_command(label="执行记录", command=lambda: self.run_account_menu_action(identifier, "history"))
         menu.add_separator()
         for label, action in (("活动配置", "activities"), ("信用分 / 黑钻查询", "query"),
-                              ("备注与定时", "edit"), ("扫码更新登录", "login")):
+                              ("备注与定时", "edit"), ("QQ 扫码双登", "login")):
             menu.add_command(label=label, command=lambda action=action: self.run_account_menu_action(identifier, action))
         menu.add_separator()
         menu.add_command(label="删除此账户…", command=lambda: self.run_account_menu_action(identifier, "delete"))
@@ -330,6 +343,10 @@ class DesktopApp:
         account = next((account for account in self.accounts if account["id"] == identifier), None)
         if account is None:
             return
+        if action == "history":
+            from desktop_details import show_history
+            show_history(self.root, account, self.account_path(account))
+            return
         if action == "activities":
             self.configure_activities(account)
             return
@@ -337,7 +354,7 @@ class DesktopApp:
             self.query_credit_diamond(account)
             return
         self.tree.selection_set(identifier)
-        if action in ("run", "login"):
+        if action in ("run", "login") or action.startswith("run:"):
             self.enqueue(account, action)
             return
         commands = {"edit": self.edit_account,
@@ -373,7 +390,7 @@ class DesktopApp:
                 or any(action == "pair" for _, action in self.queue))
 
     def is_busy(self, account):
-        return (self.is_pairing()
+        return (account["id"] in self.awaiting_web or self.is_pairing()
                 or (self.current and self.current[0]["id"] == account["id"])
                 or any(queued[0]["id"] == account["id"] for queued in self.queue))
 
@@ -450,6 +467,10 @@ class DesktopApp:
                         continue
                     if str(saved.get("uin")) == str(session["uin"]):
                         write_json(existing_path, session, secret=True)
+                        try:
+                            merge_website_login(path, existing_path.parent)
+                        except (ValueError, OSError, ActivityError):
+                            self.log("助手已更新，官网授权未同步，请在活动配置中确认。")
                         self.statuses[existing["id"]] = "登录已更新，正在检查任务"
                         self.refresh()
                         self.tree.selection_set(existing["id"])
@@ -461,7 +482,7 @@ class DesktopApp:
                 self.accounts = updated
                 self.refresh()
                 self.tree.selection_set(account["id"])
-                self.log(f"已添加账户：{account['name']}，可在“编辑定时”中修改备注和执行时间。")
+                self.log(f"已添加账户：{account['name']}，可在“备注与定时”中修改备注和执行时间。")
                 return account
         except (OSError, ValueError, TypeError) as error:
             self.log(f"账户添加未完成（{type(error).__name__}），请重新扫码。")
@@ -521,7 +542,9 @@ class DesktopApp:
     def enqueue_selected(self, action):
         accounts = [account for account in self.accounts if account["id"] in self.checked_accounts]
         if not accounts:
-            messagebox.showinfo("选择账户", "请先勾选要执行的账户。", parent=self.root)
+            accounts = self.accounts if len(self.accounts) == 1 else self.selected_accounts()
+        if not accounts:
+            messagebox.showinfo("选择账户", "请选中一个账户，或勾选多个账户批量领奖。", parent=self.root)
         for account in accounts:
             self.enqueue(account, action)
 
@@ -548,6 +571,16 @@ class DesktopApp:
         if self.updating:
             self.log("正在更新，暂不启动任务。")
             return
+        if action == "run" or action.startswith("run:"):
+            # 主动领奖可替换待执行的只读刷新，也可在已开始的刷新之后排队一次。
+            passive = ("check", "verify", "details")
+            self.queue = deque((a, op) for a, op in self.queue if a != account or op not in ("check", "details"))
+            running_check = self.current and self.current[0] == account and self.current[1] in passive
+            pending = [op for a, op in self.queue if a == account]
+            if not self.is_pairing() and ((running_check and not pending) or pending == ["verify"]):
+                self.queue.append((account, action))
+                self.log(f"{account['name']}：检查完成后自动领奖")
+                return
         if self.is_busy(account):
             if action != "details":
                 self.log(f"{account['name']}：已运行或排队，跳过重复点击")
@@ -596,7 +629,8 @@ class DesktopApp:
             elif action == "pair":
                 self.log("正在配对本机编年史搭档")
             elif action != "details":
-                self.statuses[account["id"]] = {"login": "等待扫码", "run": "执行中", "check": "检查中"}[action]
+                states = {"login": "等待扫码", "run": "领奖中", "check": "检查中", "verify": "验证中"}
+                self.statuses[account["id"]] = states[action.partition(":")[0]]
                 self.log(f"{account['name']}：{self.statuses[account['id']]}")
         except OSError as error:
             self.process = self.current = None
@@ -630,9 +664,13 @@ class DesktopApp:
             pass
 
     def show_qr(self):
-        if self.current[1] != "login" or self.qr_window:
+        if self.current[1] != "login":
             return
         path = self.account_path(self.current[0]) / "qr_login.png"
+        if self.qr_window:
+            if not path.exists():
+                self.qr_preview.configure(image="", text="正在验证官网授权…")
+            return
         if not path.exists():
             return
         try:
@@ -641,12 +679,61 @@ class DesktopApp:
             return
         window = tk.Toplevel(self.root)
         self.qr_window = window
-        window.title(f"QQ 扫码登录 · {self.current[0]['name']}")
+        window.title(f"QQ 扫码双登 · {self.current[0]['name']}")
         window.transient(self.root)
-        ttk.Label(window, text="请使用手机 QQ 扫码并确认登录", padding=16).pack()
-        ttk.Label(window, image=self.qr_image, padding=16).pack()
+        ttk.Label(window, text="手机 QQ 扫码确认后，将登录助手并验证同一账号的官网授权。", padding=16).pack()
+        self.qr_preview = ttk.Label(window, image=self.qr_image, padding=16)
+        self.qr_preview.pack()
         ttk.Button(window, text="取消登录", command=self.stop).pack(pady=16)
         window.protocol("WM_DELETE_WINDOW", self.stop)
+        window.bind("<Escape>", lambda event: self.stop())
+
+    def after_login(self, account):
+        directory = self.account_path(account)
+        self.set_all_checked(False)
+        self.tree.selection_set(account["id"])
+        self.details_requested_at[account["id"]] = time.monotonic()
+        state = self.account_snapshots[account["id"]][3]
+        if state == "已验证":
+            self.log(f"{account['name']}：助手和官网均已验证。")
+            self.enqueue(account, "check")
+            return
+        dialog = tk.Toplevel(self.root)
+        self.awaiting_web.add(account["id"])
+        dialog.title(f"助手已登录 · {account['name']}")
+        dialog.transient(self.root)
+        dialog.grab_set()
+        panel = ttk.Frame(dialog, padding=20)
+        panel.pack()
+        ttk.Label(panel, text=f"助手已登录，官网{state}", style="Section.TLabel").pack(anchor="w")
+        ttk.Label(panel, text="只使用编年有礼可跳过。官网活动需要同一 QQ 的授权。").pack(pady=14)
+
+        def finish(action="check"):
+            self.awaiting_web.discard(account["id"])
+            dialog.destroy()
+            self.refresh()
+            if account in self.accounts:
+                self.enqueue(account, action)
+
+        def authorize():
+            from activity_web_login import show_web_login
+
+            def received(cookie):
+                save_account_authorization(directory, cookie)
+                dialog.after_idle(lambda: finish("verify"))
+
+            show_web_login(dialog, received, account["name"])
+
+        ttk.Button(panel, text="补充官网授权", style="Primary.TButton", command=authorize).pack(side="right")
+        try:
+            enabled = load_config(directory)["enabled"]
+        except (ValueError, OSError):
+            enabled = []
+        if "chronicle" in enabled:
+            ttk.Button(panel, text="先领助手奖励", command=lambda: finish("run:chronicle")).pack(side="right", padx=8)
+        ttk.Button(panel, text="暂时跳过", command=finish).pack(side="right")
+        dialog.protocol("WM_DELETE_WINDOW", finish)
+        dialog.bind("<Escape>", lambda event: finish())
 
     def tick(self):
         if self.closing:
@@ -697,7 +784,7 @@ class DesktopApp:
                     if action == "login" and code == 0 and not self.cancelled:
                         target = login_account or (account if account in self.accounts else None)
                         if target:
-                            self.enqueue(target, "check")
+                            self.after_login(target)
             now = datetime.now()
             for account in self.accounts:
                 if (not self.updating and is_due(account, now) and not self.is_busy(account)
@@ -722,7 +809,7 @@ class DesktopApp:
                 continue
             self.statuses[account["id"]] = "已取消排队"
             # 停止后当天不再自动入队，次日照常执行。
-            if account["enabled"]:
+            if account["enabled"] and action == "run":
                 account["last_scheduled"] = datetime.now().date().isoformat()
         self.queue.clear()
         if self.current:
