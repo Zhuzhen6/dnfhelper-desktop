@@ -1,5 +1,6 @@
 """按账户配置串行执行活动，一个活动失败不影响后续活动。"""
 from activity_catalog import available_activities
+from activity_benefits import STEPS, run_benefits
 from activity_config import load_config
 from activity_http import ActivityError, ActivityHttp, run_step
 from desktop_storage import read_json
@@ -57,6 +58,8 @@ def run_activities(directory, check_only=False, details_only=False, only=None):
                     if result:
                         summary["actions"].extend(result["actions"])
                         summary["pending"].extend(result["pending"])
+                        for message in result["pending"]:
+                            print(message, flush=True)
                         summary["exp_total"] = result.get("exp_total")
                         summary["level"] = result.get("level")
                     run_chronicle_extras(summary, check_only)
@@ -65,6 +68,8 @@ def run_activities(directory, check_only=False, details_only=False, only=None):
                     if tasks is not None:
                         summary["tasks"] = normalize_tasks(tasks)
                         summary["tasks_updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                elif key in STEPS:
+                    run_benefits(http, key, session, config, summary, check_only)
                 elif summary.get("web_auth_expired"):
                     raise ActivityError("网页授权已过期，跳过本活动，请重新扫码")
                 else:

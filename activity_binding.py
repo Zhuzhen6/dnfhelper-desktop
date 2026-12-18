@@ -5,7 +5,9 @@ import re
 from time import time_ns
 from urllib.parse import quote, unquote
 
-from activity_http import ActivityError, WebAuthError
+from activity_http import ActivityError, WebAuthError, has_web_grant, parse_cookie, web_cookie_header
+
+AMS_TARGET_APPID = "1107991855"
 
 
 def read_binding(data, uin):
@@ -59,10 +61,18 @@ def default_role(http, session, cookie):
     identifier = str(session.get("sRoleId", ""))
     if not all(re.fullmatch(r"[1-9]\d*", value) for value in (area, identifier)):
         raise ActivityError("助手没有返回完整角色，请更新助手登录")
-    response = http.request("GET", "https://comm.aci.game.qq.com/main",
-                            params={"game": "dnf", "area": area, "sCloudApiName": "ams.gameattr.role",
-                                    "callback": str(time_ns() // 1000000)},
-                            headers={"Cookie": cookie, "Referer": "https://dnf.qq.com/"})
+    params = {"game": "dnf", "area": area, "sCloudApiName": "ams.gameattr.role",
+              "callback": str(time_ns() // 1000000)}
+    values = parse_cookie(cookie)
+    if has_web_grant(values) and values.get("access_token"):
+        params.update({"needGopenid": "1", "isPreengage": "1", "sAMSTrusteeship": "1",
+                       "sAMSAcctype": "qq", "sAMSAccessToken": values["access_token"],
+                       "sAMSAppOpenId": values["openid"], "sAMSTargetAppId": AMS_TARGET_APPID,
+                       "sAMSSourceAppId": values.get("appid", ""), "openid": "<sAMSGameOpenId>",
+                       "iUin": "<sAMSGameOpenId>", "uin": "<sAMSGameOpenId>"})
+    response = http.request("GET", "https://comm.aci.game.qq.com/main", params=params,
+                            headers={"Cookie": web_cookie_header(cookie, values),
+                                     "Referer": "https://dnf.qq.com/"})
     if response.is_redirect:
         raise WebAuthError("官网授权已失效，请重新扫码")
     data = role_response(response.text)

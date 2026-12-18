@@ -6,7 +6,8 @@ from requests import RequestException
 
 from activity_catalog import ACTIVITIES
 from activity_config import load_config, save_account_authorization
-from activity_http import ActivityError, ActivityHttp, WebAuthError, require_cookie_identity
+from activity_http import (ActivityError, ActivityHttp, WebAuthError, has_web_grant,
+                           require_cookie_identity)
 from activity_ide import IdeActivity
 from desktop_storage import read_json, write_json
 
@@ -25,7 +26,7 @@ def website_status(config, result):
 
 def verify_website(account, cookie):
     """只读查询长期活动的绑定状态，不要求已经绑定角色，不触发领奖。"""
-    if not require_cookie_identity(cookie, account["uin"]).get("skey"):
+    if not has_web_grant(require_cookie_identity(cookie, account["uin"])):
         raise ActivityError("缺少网页授权")
     http = ActivityHttp()
     try:

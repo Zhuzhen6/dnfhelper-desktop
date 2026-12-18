@@ -22,7 +22,7 @@ from activity_login import existing_account, website_status
 from activity_catalog import available_activities, beijing_now
 from activity_chronicle import current_partner_status, read_partner_status
 from desktop_process import launch_worker, worker_log_path
-from credit_diamond import AccountQueries, SERVICES, authorize
+from credit_diamond import AccountQueries, SERVICES, authorize_credit
 
 
 def load_accounts(path):
@@ -99,7 +99,7 @@ class DesktopApp:
         ttk.Label(account_heading, text="账户任务总览", style="Section.TLabel").pack(side="left")
         self.checked_summary = tk.StringVar(value="")
         self.checked_summary_label = ttk.Label(account_heading, textvariable=self.checked_summary, style="Hint.TLabel")
-        self.run_button = ttk.Button(account_heading, text="一键领奖", style="Primary.TButton",
+        self.run_button = ttk.Button(account_heading, text="执行", style="Primary.TButton",
                                      command=lambda: self.enqueue_selected("run"))
         self.run_button.pack(side="right")
         self.select_all_button = ttk.Button(account_heading, text="全选", command=self.toggle_all_checked)
@@ -186,6 +186,9 @@ class DesktopApp:
             signature = snapshot_signature(directory)
             cached = self.account_snapshots.get(account["id"])
             if cached is None or cached[0] != signature:
+                if cached and cached[0][0] != signature[0]:
+                    # 同一 QQ 重新登录也要丢弃旧登录发起的查询。
+                    self.queries.forget(directory)
                 session, result = read_account_snapshot(directory)
                 try:
                     settings = load_config(directory)
@@ -280,7 +283,7 @@ class DesktopApp:
         identifier = self.tree.identify_row(event.y)
         if region == "cell" and identifier:
             kind = self.tree.column(column, "id")
-            if kind in SERVICES and self.tree.set(identifier, kind) in ("去授权", "重试"):
+            if kind in SERVICES and self.tree.set(identifier, kind) != "—":
                 self.service_action(identifier, kind)
                 return "break"
         if region == "tree" and column == "#0":
@@ -332,9 +335,10 @@ class DesktopApp:
         for label, action in (("活动配置", "activities"), ("备注与定时", "edit"),
                               ("QQ 扫码登录", "login"), ("官网授权", "website")):
             menu.add_command(label=label, command=lambda action=action: self.run_account_menu_action(identifier, action))
-        for kind, (title, *_) in SERVICES.items():
-            if self.tree.set(identifier, kind) in ("去授权", "重试"):
-                menu.add_command(label=title + "授权", command=lambda k=kind: self.service_action(identifier, k, renew=True))
+        if self.tree.set(identifier, "credit") != "—":
+            menu.add_command(label="查询信用分和黑钻", command=lambda: self.service_action(identifier))
+            if self.tree.set(identifier, "credit") == "去授权":
+                menu.add_command(label="信用分授权", command=lambda: self.service_action(identifier, "credit"))
         menu.add_separator()
         menu.add_command(label="删除此账户…", command=lambda: self.run_account_menu_action(identifier, "delete"))
         try:
@@ -497,20 +501,45 @@ class DesktopApp:
         if account:
             self.account_dialog(account)
 
-    def service_action(self, identifier, kind, renew=False):
+    def service_action(self, identifier, kind=None):
+        if self.updating or not self.tree.exists(identifier):
+            return
         directory = self.directory / "accounts" / identifier
-        cell = self.queries.cells.get((directory, kind))
-        if not cell or self.updating or cell.pending:
+        if kind is None:
+            # 右键只刷新查询，不主动打开登录或授权窗口。
+            for key in SERVICES:
+                cell = self.queries.cells.get((directory, key))
+                if cell:
+                    self.queries.request(cell)
+            self.refresh()
             return
 
-        def refresh_item():
+        cell = self.queries.cells.get((directory, kind))
+        if not cell or cell.pending:
+            return
+        if cell.text not in ("去授权", "重新登录"):
             self.queries.request(cell)
-            self.refresh()
-
-        if not renew and self.tree.set(identifier, kind) == "重试":
-            refresh_item()
+        elif kind == "diamond":
+            self.run_account_menu_action(identifier, "login")
+            return
         else:
-            authorize(self.root, directory, kind, cell.uin, refresh_item)
+            def finished(message):
+                if self.queries.cells.get((directory, kind)) is not cell:
+                    return
+                cell.pending = False
+                cell.text = "去授权"
+                if message:
+                    self.log(message)
+                else:
+                    self.queries.request(cell)
+                self.refresh()
+
+            cell.pending = True
+            cell.text = "授权中"
+            self.refresh()
+            authorize_credit(self.root, cell, finished)
+            return
+        self.refresh()
 
     def configure_activities(self, account=None):
         account = account or self.one_account()
@@ -681,10 +710,7 @@ class DesktopApp:
         self.log(f"{account['name']}：官网{state}。")
         # 授权完成即可领奖，无需在登录时逐个检查全部活动。
         if not website_only:
-            for kind in SERVICES:
-                cell = self.queries.cells.get((self.account_path(account), kind))
-                if cell:
-                    self.queries.request(cell)
+            # refresh 已随 session.json 的改变触发两项查询。
             self.enqueue(account, "details")
 
     def tick(self):

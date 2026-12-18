@@ -2,3 +2,6 @@ requests==2.32.5
 pyinstaller==6.16.0
 tzdata==2025.2
 pywebview==6.2.1
+# 一码双登增强：真实浏览器扫码。需本机安装 Google Chrome；
+# 未安装 Playwright/Chrome 时登录流程自动回退到原来的两次扫码，不影响基本功能。
+playwright==1.66.0

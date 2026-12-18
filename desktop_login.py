@@ -6,6 +6,8 @@ import queue
 import sys
 import threading
 
+import requests
+
 from activity_http import ActivityError
 from activity_login import check_website, existing_account
 from desktop_storage import read_json
@@ -27,7 +29,7 @@ button{font:inherit;background:#e4e8ee;color:#242f40;border:none;border-radius:8
 padding:8px 18px;cursor:pointer}button+button{background:#0066cc;color:white;margin-left:10px}
 [hidden]{display:none!important}#waiting{font-size:16px;color:#53647a}
 </style></head><body>
-<header><b id="helper" class="active">1　助手登录</b><span></span><b id="official">2　官网授权</b></header>
+<header><b id="helper" class="active">1　扫码登录</b><span></span><b id="official">2　官网授权</b></header>
 <h1 id="title">正在准备登录</h1>
 <main><div id="waiting" role="status">正在加载…</div><img id="qr" alt="QQ 登录二维码" hidden></main>
 <p id="message" aria-live="polite"></p>
@@ -36,16 +38,21 @@ padding:8px 18px;cursor:pointer}button+button{background:#0066cc;color:white;mar
 <script>
 const el=id=>document.getElementById(id);
 function render(web,title,message,image,retry,websiteOnly){
+ const credit=web==='credit';
  el('helper').hidden=websiteOnly;
  el('helper').className=web?'ok':'active';
  el('official').textContent=websiteOnly?'官网授权':'2　官网授权';
- el('helper').textContent=web?'✓ 助手已登录':'1　助手登录';
+ el('helper').textContent=web?'✓ 扫码成功，助手已登录':'1　扫码登录';
  el('official').className=web?'active':'';
+ if(credit){
+  el('helper').textContent='✓ 助手已登录';el('helper').className='ok';
+  el('official').textContent='✓ 官网已验证';el('official').className='ok';
+ }
  el('title').textContent=title;el('message').textContent=message;
- el('waiting').textContent=retry?'请重试':title;
+ el('waiting').textContent=credit?'腾讯游戏信用':retry?'请重试':title;
  el('waiting').hidden=!!image;el('qr').hidden=!image;
  if(image)el('qr').src='data:image/png;base64,'+image;else el('qr').removeAttribute('src');
- el('cancel').textContent=web?'暂时跳过':'取消登录';
+ el('cancel').textContent=credit?'跳过信用分':web?'暂时跳过':'取消登录';
  el('retry').disabled=false;el('retry').hidden=!retry;
 }
 el('cancel').onclick=()=>{el('cancel').disabled=true;window.pywebview.api.cancel()};
@@ -60,14 +67,24 @@ PAGE = PAGE.replace("SCRIPT_HASH", base64.b64encode(hashlib.sha256(_script.encod
 
 
 def assistant_login(directory, show, closed):
+    """助手登录：优先真实 WebView 一次扫码双登，失败回退纯脚本两次扫码。
+
+    返回 True 表示一码双登已完成官网授权，调用方无需再派生。
+    """
+    if webview_dual_login(directory, show, closed):
+        return True
+    if closed.is_set():
+        raise ActivityError("已取消登录。")
+    # 回退路径：原有纯 requests 扫码（拿助手票据后再单独授权官网）。
     import qq_login
     import login_new_account
     login_new_account.nc.S.clear()
     login_new_account.nc._AUTH.clear()
+    qq_login.S.cookies.clear()  # 重试时不能沿用上一次扫码留下的票据
     path = directory / "qr_login.png"
     sys.argv = ["qq_login.py", "qr"]
     try:
-        code = qq_login.main(lambda: show("扫码登录助手", "请用手机 QQ 扫码并确认", path.read_bytes()), cancelled=closed)
+        code = qq_login.main(lambda: show("扫码登录", "请用手机 QQ 扫码并确认一次（官网将自动授权）", path.read_bytes()), cancelled=closed)
     finally:
         path.unlink(missing_ok=True)
     if code or closed.is_set():
@@ -76,6 +93,90 @@ def assistant_login(directory, show, closed):
     sys.argv = ["login_new_account.py"]
     if login_new_account.main():
         raise ActivityError("助手登录未完成，请确认扫码 QQ 与当前账户一致。")
+    return False
+
+
+def _confirm_credit(target, uin, page, show, closed):
+    from credit_diamond import CreditLoginError, credit_login, saved_credit_cookie, save_credit_grant
+    from webview_dual import show_credit_page
+
+    if saved_credit_cookie(target, uin):
+        return "信用分将使用此 QQ 的已有授权查询。"
+
+    def confirm(current):
+        show("确认信用分授权", "请在 Chrome 中用同一 QQ 确认。关闭浏览器窗口可跳过信用分。", credit=True)
+        show_credit_page(current)
+
+    try:
+        show("正在检查信用分授权", "助手和官网已登录，正在检查腾讯游戏信用。", credit=True)
+        grant = credit_login(page.context, closed, page=page, on_confirm=confirm)
+    except CreditLoginError as error:
+        return str(error)
+    except Exception as error:
+        if closed.is_set():
+            return "已跳过信用分授权。"
+        return f"信用分授权检查中断（{type(error).__name__}），可登录后单独确认。"
+    if not grant or closed.is_set():
+        return "已跳过信用分授权。"
+    try:
+        if save_credit_grant(target, grant):
+            return "信用分授权已保存。"
+        return "信用分授权的 QQ 与当前账户不一致，已保留原授权。"
+    except OSError:
+        return "信用分授权未能保存，请检查目录权限。"
+
+
+def webview_dual_login(directory, show, closed):
+    """先完成助手与官网，再允许用户在同一浏览器中确认信用分。"""
+    import time
+    from webview_dual import APP_ID, scan, connect_cookie
+    from desktop_storage import write_json
+
+    def display_qr(png):
+        show("扫码登录 · 一码双登", "请用手机 QQ 扫码并确认，助手与官网一次登录", png)
+
+    show("正在准备扫码", "正在打开登录页面…")
+    logged_in = False
+    try:
+        with scan(display_qr, closed) as (access_token, openid, page):
+            if not access_token or not openid or closed.is_set():
+                return False
+            import login_new_account
+            login_new_account.nc.S.clear()
+            login_new_account.nc._AUTH.clear()
+            write_json(directory / "qq_oauth.json", {
+                "openid": openid, "access_token": access_token,
+                "appid": APP_ID, "ts": int(time.time()),
+                "_url": (f"https://imgcache.qq.com/open/connect/widget/mobile/login/proxy.htm"
+                         f"#&openid={openid}&access_token={access_token}&appid={APP_ID}"),
+            }, secret=True)
+            show("正在确认助手登录", "正在读取账户和角色信息")
+            sys.argv = ["login_new_account.py"]
+            try:
+                if login_new_account.main():
+                    return False
+            finally:
+                (directory / "qq_oauth.json").unlink(missing_ok=True)
+
+            show("正在同步官网授权", "一次扫码同时登录助手和官网，正在核对账户")
+            uin = read_json(directory / "session.json").get("uin", "")
+            target = existing_account(directory, uin)
+            state = check_website(target, connect_cookie(uin, openid, access_token), cancelled=closed)
+            print(f"一码双登官网授权：{state}", flush=True)
+            logged_in = state == "已验证"
+            if logged_in and not closed.is_set():
+                notice = _confirm_credit(target, uin, page, show, closed)
+                print(notice, flush=True)
+                try:
+                    write_json(target / "credit_login_status.json",
+                               {"time": int(time.time()), "message": notice})
+                except OSError:
+                    pass
+    except Exception as error:
+        # 信用分页面关闭、浏览器退出都不能触发已经成功的助手重新扫码。
+        if not logged_in and not closed.is_set():
+            print(f"一码双登不可用，回退两次扫码（{type(error).__name__}）。", flush=True)
+    return logged_in
 
 
 def website_login(directory, show, closed):
@@ -116,6 +217,50 @@ def website_login(directory, show, closed):
         stopped.set()
 
 
+def scan_login_jump(directory):
+    """本次扫码返回的登录跳转地址；临时文件缺失或损坏时视为没有。"""
+    try:
+        return str(read_json(directory / "qq_oauth.json").get("_url") or "")
+    except (OSError, ValueError, AttributeError):
+        return ""
+
+
+def sync_website(directory, success_url, show, closed):
+    """一码双登：用助手扫码留下的票据同步官网授权，只读验证通过后才保存。
+
+    先尝试 graph→QQ 互联（上游主路线），失败再尝试 pt4→uin/skey；两者都不成立
+    时由调用方回退到官网二维码。directory 是要保存授权的账户目录，
+    success_url 是本次扫码返回的登录跳转地址。
+    """
+    import qq_login
+    from dual_login import website_cookie_from_session
+    from qq_connect import qq_connect_cookie
+    show("正在同步官网授权", "一次扫码同时登录助手和官网，正在核对账户")
+    try:
+        uin = read_json(directory / "session.json").get("uin", "")
+    except (OSError, ValueError, AttributeError):
+        uin = ""
+    candidates = (
+        lambda: qq_connect_cookie(qq_login.S, uin, closed),
+        lambda: website_cookie_from_session(qq_login.S, success_url, closed),
+    )
+    for make_cookie in candidates:
+        if closed.is_set():
+            return False
+        try:
+            cookie = make_cookie()
+            if not cookie or closed.is_set():
+                continue
+            state = check_website(directory, cookie, cancelled=closed)
+            print(f"一码双登官网授权：{state}", flush=True)
+            if state == "已验证":
+                return True
+        except (ActivityError, requests.RequestException, OSError, ValueError, KeyError, TypeError):
+            continue
+    print("未能自动同步官网授权，请用同一 QQ 扫码授权官网。", flush=True)
+    return False
+
+
 class LoginFlow:
     def __init__(self, directory, website_only=False):
         self.directory = directory
@@ -125,18 +270,25 @@ class LoginFlow:
         self.result = 4
 
     def run(self, render):
-        def show(title, message, image=None, retry=False):
+        def show(title, message, image=None, retry=False, *, credit=False):
+            if credit:
+                # 进入可跳过的步骤前即保留成功结果，关闭窗口也不会丢失新账户。
+                self.result = 0
             if not self.closed.is_set():
-                render(self.web, title, message, image, retry)
+                render("credit" if credit else self.web, title, message, image, retry)
 
+        fresh = False
         while not self.closed.is_set():
             self.retry.clear()
             try:
                 if not self.web:
                     show("正在获取助手二维码", "请准备好手机 QQ")
-                    assistant_login(self.directory, show, self.closed)
+                    dual_done = assistant_login(self.directory, show, self.closed)
                     self.result = 0
                     self.web = True
+                    if dual_done is True:
+                        return  # 同一账户的官网授权已通过验证。
+                    fresh = True
                 if self.closed.is_set():
                     return
                 show("正在验证官网授权", "正在检查该账户的官网授权")
@@ -147,7 +299,14 @@ class LoginFlow:
                     self.result = 2
                     return
                 target = existing_account(self.directory, session["uin"])
-                state = check_website(target)
+                synced = False
+                if fresh:
+                    # 刚扫码才尝试自动同步；重试时直接检查已有授权。
+                    fresh = False
+                    synced = sync_website(target, scan_login_jump(self.directory), show, self.closed)
+                if self.closed.is_set():
+                    return
+                state = "已验证" if synced else check_website(target)
                 print(f"官网授权检查：{state}", flush=True)
                 if self.closed.is_set():
                     return

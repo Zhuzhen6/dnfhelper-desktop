@@ -2,14 +2,15 @@
 import re
 from datetime import datetime
 
-from activity_catalog import ACTIVITIES, available_activities
-from activity_http import ActivityError, parse_cookie, require_cookie_identity
+from activity_catalog import ACTIVITIES, default_activities
+from activity_http import ActivityError, has_web_grant, parse_cookie, require_cookie_identity
 from desktop_storage import read_json, write_json
 
 
 def default_config(cookie="", authorized_at=""):
-    return {"version": 2, "enabled": list(available_activities()) if cookie else ["chronicle"],
-            "web_cookie": cookie, "web_authorized_at": authorized_at, "lottery": False}
+    return {"version": 2, "enabled": default_activities() if cookie else ["chronicle"],
+            "web_cookie": cookie, "web_authorized_at": authorized_at, "daoju_cookie": "",
+            "wegame_copy_date": "", "lottery": False}
 
 
 def validate_config(config):
@@ -28,6 +29,11 @@ def validate_config(config):
     if not isinstance(result["lottery"], bool):
         raise ValueError("抽奖选项必须为 true 或 false")
     parse_cookie(result["web_cookie"])
+    parse_cookie(result["daoju_cookie"])
+    if not isinstance(result["wegame_copy_date"], str):
+        raise ValueError("分享日期格式无效")
+    if result["wegame_copy_date"]:
+        datetime.strptime(result["wegame_copy_date"], "%Y-%m-%d")
     if not isinstance(result["web_authorized_at"], str):
         raise ValueError("授权时间格式无效")
     if result["web_authorized_at"]:
@@ -50,23 +56,33 @@ def save_config(directory, config):
     write_json(directory / "activity_settings.json", validate_config(config), secret=True)
 
 
+def save_daoju_authorization(directory, cookie):
+    """道聚城单独授权不覆盖主活动的 QQ 互联授权和勾选项。"""
+    account = read_json(directory / "session.json")
+    values = require_cookie_identity(cookie, account["uin"])
+    if not values.get("uin") or not values.get("skey"):
+        raise ActivityError("请使用同一 QQ 完成道聚城授权")
+    save_config(directory, {**load_config(directory), "daoju_cookie": cookie})
+
+
 def save_account_authorization(directory, cookie):
     """只允许给当前目录中的同一 QQ 保存官网授权。"""
     account = read_json(directory / "session.json")
     values = require_cookie_identity(cookie, account["uin"])
-    if not values.get("skey"):
+    if not has_web_grant(values):
         raise ActivityError("官网未授予网页访问权限")
     config = load_config(directory)
     if not config["web_cookie"]:
-        config["enabled"] = list(available_activities())
+        config["enabled"] = default_activities()
     save_config(directory, {**config, "web_cookie": cookie,
                             "web_authorized_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")})
 
 
 def save_web_authorization(directory, cookie):
     """按实际 QQ 更新已添加账户，只修改该账户的网页登录授权。"""
-    actual_qq = parse_cookie(cookie).get("uin", "").lstrip("o0")
-    if not re.fullmatch(r"\d{5,20}", actual_qq) or not parse_cookie(cookie).get("skey"):
+    values = parse_cookie(cookie)
+    actual_qq = values.get("uin", "").lstrip("o0")
+    if not re.fullmatch(r"\d{5,20}", actual_qq) or not has_web_grant(values):
         raise ActivityError("网页登录身份不完整，请重新扫码")
     require_cookie_identity(cookie, actual_qq)
     accounts = read_json(directory.parent.parent / "accounts.json")

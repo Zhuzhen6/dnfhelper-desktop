@@ -28,7 +28,9 @@ requests：Apache-2.0；tzdata：Apache-2.0 / IANA 时区数据；Python/Tk 与 
 
 ## 桌面功能参考
 
-参考 [TimeEternal/dnf-helper](https://github.com/TimeEternal/dnf-helper/tree/b6dc6edc9f28c98e34f8836bc212a9fed8951d87) 的活动范围、登录与绑定交互。该项目采用 CC BY-NC-SA 4.0。本项目沿用原 Python 桌面程序实现，未打包其代码、配置文件、字体或图标。活动日期、任务与角色绑定流程以腾讯公开活动页和活动配置为准。
+参考 [TimeEternal/dnf-helper](https://github.com/TimeEternal/dnf-helper/tree/b6dc6edc9f28c98e34f8836bc212a9fed8951d87) 的活动范围、登录与绑定交互。该项目采用 CC BY-NC-SA 4.0。本项目沿用原 Python 桌面程序实现，未打包其代码、配置文件、字体或图标。其中 `webview_dual.py` 的一码双登方案（真实 WebView 加载 openmobile 授权页、一次扫码同时登录助手与官网）参考其 QQ 登录 WebView 页面与 Cookie 同步模块（`qq_login_webview_page.dart`、`webview_cookie_sync.dart`）的实现思路，以 Python + Playwright 重写；`dual_login.py` 的官网授权同步（`pt4_auth` 静默登录流程）参考其 `lib/data/services/auth_service.dart` 的 `_pt4HydrateDomain`，`qq_connect.py` 的 graph→QQ 互联路线参考同一文件的 `hydrateWebSessionFromGraphCookie`、`lib/data/services/gtk_utils.dart` 的 g_tk 算法，以及 `lib/data/services/ams_engine.dart` / `server_role_service.dart` 的 `needGopenid` 等参数，均以 Python 重写。活动日期、任务与角色绑定流程以腾讯公开活动页和活动配置为准。
+
+活动目录、手动参与入口、神迹和心悦奖励、道聚城签到与网页补签顺序另参考 [TimeEternal/dnf-helper 的活动定义](https://github.com/TimeEternal/dnf-helper/blob/f6e6a6d2a0d4dd89f903c470328c3e10fec472e0/lib/data/services/builtin_activities.dart)，以及同一版本的 [AMS 与 Ceiba 活动服务](https://github.com/TimeEternal/dnf-helper/blob/f6e6a6d2a0d4dd89f903c470328c3e10fec472e0/lib/data/services/ams_engine.dart)，结合官网页面用 Python 实现。
 
 ## [pywebview 6.2.1](https://github.com/r0x0r/pywebview)
 

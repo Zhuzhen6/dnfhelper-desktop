@@ -10,8 +10,29 @@ ACTIVITIES = {
     "arena26": ("井盖杯挑战赛", "2026-12-27 23:59:59", "https://dnf.qq.com/cp/a20261126covers/index.html"),
     "festival26": ("官网嘉年华盛典", "2027-01-06 18:00:00", "https://dnf.qq.com/cp/celebration/index.html"),
     "guide26": ("嘉年华回流引导秘籍", "2027-04-23 23:59:59", "https://dnf.qq.com/cp/a20260107guide/"),
+    "gbot26": ("神迹冒险家专属见面礼", "2026-12-29 23:59:59",
+               "https://act.gbot.qq.com/gbot/act/a28ce67a73a8847e6ac715be7ae1b1a74/index.html"),
+    "xinyue": ("心悦游戏特权专区", "",
+               "https://act.xinyue.qq.com/act/a20231103dnf/index.html"),
+    "daoju": ("道聚城每日聚豆签到", "",
+              "https://daoju.qq.com/mall/judou.shtml?sBizCode=dnf"),
+}
+
+# 官方网页只供本人打开，不能加入领奖队列。
+PORTALS = {
+    "xinyue_festival": ("心悦嘉年华", "2026-12-23 23:59:59",
+                        "https://act.xinyue.qq.com/tgclub/act/a6f3873f0b9f4413281172a59c288c8ec/index.html?closeTgclubTopBar=1"),
+    "xinyue_cup": ("心悦赏光杯", "2026-12-25 23:59:59",
+                   "https://act.xinyue.qq.com/tgclub/act/a7877647d51d64ca89201267262319f7c/index.html?closeTgclubTopBar=1"),
+    "kazan": ("卡赞联动奖励", "2026-12-31 23:59:59",
+              "https://kazan.qq.com/act/a20251210milestone/"),
+    "start": ("DNF × START 云游戏", "",
+              "https://my.start.qq.com/act/my_activity_v2/?group_id=7&act_id=320&ts=2026072310#/index"),
+    "columns": ("DNF 助手专栏订阅", "",
+                "https://dzhu.qq.com/fe/dnf/column-subscribtion/dz_share/dz_5gjp1z9o5igv/?share=1&subGameId=10014&fromSource=3&gameId=1006"),
 }
 STARTS = {
+    "kazan": "2026-11-20 10:00:00",
     "wegame26": "2026-12-01 10:00:00",
     "arena26": "2026-11-26 10:00:00",
     "festival26": "2026-11-26 10:00:00",
@@ -24,10 +45,22 @@ def beijing_now():
     return datetime.now(BEIJING)
 
 
-def available_activities(now=None):
+def _available(catalog, now):
     clock = now or beijing_now()
     if clock.tzinfo is not None:
         clock = clock.astimezone(BEIJING)
     stamp = clock.strftime("%Y-%m-%d %H:%M:%S")
-    return {key: item for key, item in ACTIVITIES.items()
+    return {key: item for key, item in catalog.items()
             if STARTS.get(key, "") <= stamp and (not item[1] or stamp <= item[1])}
+
+
+def available_activities(now=None):
+    return _available(ACTIVITIES, now)
+
+
+def available_portals(now=None):
+    return _available(PORTALS, now)
+
+
+def default_activities():
+    return [key for key in available_activities() if key != "daoju"]

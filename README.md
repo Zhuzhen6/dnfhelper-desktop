@@ -9,9 +9,9 @@ DNF 助手 App「编年有礼」活动接口自动化。
 
 ## Windows 桌面版
 
-点击“QQ 扫码登录”，再点“一键领奖”。官网授权有效时只需扫一次。首次授权或授权失效时，同一窗口会显示第二个二维码，可用同一 QQ 扫码或暂时跳过。
+点击“QQ 扫码登录”，再点“执行”。扫一次码同时登录助手和官网（一码双登）：程序用真实浏览器（需本机安装 Google Chrome）加载 QQ 授权页，手机扫码确认后一次拿到助手登录态与官网互联授权（openid / access_token），核对为同一 QQ 且通过只读验证后才保存，无需第二次扫码。若本机没有 Chrome 或浏览器不可用，自动回退到原来的两次扫码流程：助手扫码后再用同一 QQ 扫官网二维码，也可暂时跳过。
 支持多账户、自动绑定助手角色、单项执行、每日定时和每个账户最近 30 次执行记录。
-升级后保留账号和定时，活动按新版重置。首次官网授权默认启用当前开放的活动，免费抽奖默认关闭。
+支持 9 个自动领奖活动和 5 个手动参与入口，过期活动会隐藏。已有账户保留勾选和定时，可在“活动配置”中启用新增活动。道聚城签到和免费抽奖默认关闭。
 详见 [活动配置指南](ACTIVITY_GUIDE.md) 与 [来源署名](THIRD_PARTY_NOTICES.md)。
 在 Windows 安装 Python 3.12 x64 后双击 `build_windows.bat`，输出 `dist/DNFHelperDesktop.exe`。
 具体使用、数据保护和定时规则见 [桌面版说明](DESKTOP.md)。
@@ -101,7 +101,10 @@ python native_client.py browse          # 模拟"浏览一篇动态"（043）
 | `peak_client.py` | `dzhu.qq.com` H5 活动接口客户端 |
 | `native_client.py` | `api.dnfhelper.qq.com` 原生接口客户端 |
 | `login_new_account.py` | **登录入口**。`--qr` 一条龙，登录后自动填充角色字段 |
-| `qq_login.py` | QQ 扫码链实现（被上面调用，也可单独跑） |
+| `qq_login.py` | QQ 扫码链实现（WebView 不可用时的回退路径，也可单独跑） |
+| `webview_dual.py` | **一码双登**：真实浏览器加载 openmobile 授权页，一次扫码拿票据换助手登录态并组装官网互联授权 |
+| `dual_login.py` | 旧路线（保留）：`pt4_auth` 静默同步 uin/skey，真机一般拿不到所需票据 |
+| `qq_connect.py` | 旧路线（保留）：经 graph.qq.com 静默换 QQ 互联 openid/access_token |
 | `NOTES.md` | **技术细节**：签名算法、接口表、错误码对照 |
 
 ## 关于基础礼包

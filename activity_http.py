@@ -8,7 +8,8 @@ from urllib.parse import urlparse
 import requests
 
 
-ALLOWED_HOSTS = {"comm.aci.game.qq.com", "comm.ams.game.qq.com", "x6m5.ams.game.qq.com", "dzhu.qq.com"}
+ALLOWED_HOSTS = {"comm.aci.game.qq.com", "comm.ams.game.qq.com", "x6m5.ams.game.qq.com", "dzhu.qq.com",
+                 "agw.xinyue.qq.com"}
 
 
 class ActivityError(Exception):
@@ -57,6 +58,24 @@ def require_cookie_identity(cookie, expected_qq):
     if not candidates or any(value != str(expected_qq).lstrip("o0") for value in candidates):
         raise ActivityError("Cookie 的 QQ 与该账户不一致或缺少 uin，请重新配置")
     return values
+
+
+def has_web_grant(values):
+    """网页授权可以是官网 uin/skey，也可以是 QQ 互联 openid/access_token。"""
+    if values.get("skey"):
+        return True
+    return (values.get("acctype") == "qc" and bool(values.get("openid"))
+            and bool(values.get("access_token")))
+
+
+def web_cookie_header(cookie, values=None):
+    """QQ 互联 Cookie 只把互联字段发给活动接口，uin 仅用于本地身份校验。"""
+    values = values if values is not None else parse_cookie(cookie)
+    if not has_web_grant(values) or not values.get("access_token"):
+        return cookie
+    fields = (("acctype", "qc"), ("openid", values.get("openid", "")),
+              ("access_token", values["access_token"]), ("appid", values.get("appid", "")))
+    return "; ".join(f"{key}={value}" for key, value in fields if value)
 
 
 def ensure_success(response):

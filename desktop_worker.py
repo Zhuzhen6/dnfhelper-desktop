@@ -106,10 +106,10 @@ def run_worker(directory, action):
             summary = run_activities(directory, check_only=command != "run",
                                      details_only=command == "details", only=single or None)
             save_summary(directory, summary, action)
-            if action != "details":
+            if action != "details" and summary.get("exp_total") is not None:
                 print(f"经验：{summary.get('exp_total')}，等级：{summary.get('level', '未知')}")
-            for pending in summary["pending"]:
-                print(pending)
+            if summary["pending"]:
+                print(f"共 {len(summary['pending'])} 项待处理，原因见对应活动日志。")
             return 1 if summary["pending"] else 0
         except ActivityError as error:
             print(f"操作未完成：{error}")

@@ -100,10 +100,11 @@ def collect_web_cookie(events, cancelled):
 
 def show_web_login(parent, on_success, account_name=None):
     window = tk.Toplevel(parent)
-    window.title("扫码获取网页登录授权")
+    window.title("道聚城授权" if account_name else "扫码获取网页登录授权")
     window.geometry("420x400")
     window.transient(parent)
-    prompt = f"请使用「{account_name}」的 QQ 补充官网授权" if account_name else "请用手机 QQ 扫码，将自动匹配已添加账户"
+    prompt = (f"请使用「{account_name}」的 QQ 扫码。道聚城授权单独保存，不影响官网授权。"
+              if account_name else "请用手机 QQ 扫码，将自动匹配已添加账户")
     status = tk.StringVar(value="正在获取二维码…")
     ttk.Label(window, textvariable=status, wraplength=380).pack(padx=20, pady=20)
     preview = ttk.Label(window)

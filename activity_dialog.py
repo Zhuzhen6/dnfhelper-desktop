@@ -3,9 +3,9 @@ import tkinter as tk
 import webbrowser
 from tkinter import messagebox, ttk
 
-from activity_catalog import WEB_ACTIVITIES, available_activities
+from activity_catalog import ACTIVITIES, WEB_ACTIVITIES, available_activities, available_portals, beijing_now
 from activity_login import website_status
-from activity_config import load_config, save_config, save_web_authorization
+from activity_config import load_config, save_config, save_daoju_authorization, save_web_authorization
 from desktop_storage import read_json
 from desktop_theme import COLORS, create_checkbox_images
 
@@ -27,7 +27,7 @@ def show_activity_dialog(parent, directory, name, on_change=None):
     heading.pack(fill="x")
     ttk.Label(heading, text="活动配置", style="Title.TLabel").pack(side="left")
     ttk.Label(heading, text=name, style="Badge.TLabel").pack(side="right", pady=8)
-    ttk.Label(window, text="首次官网授权后默认全选，手动领奖和每日定时共用设置。",
+    ttk.Label(window, text="手动领奖和每日定时共用勾选项。道聚城和免费抽奖默认关闭。",
               style="Muted.TLabel").pack(anchor="w", padx=24, pady=(8, 16))
     footer = ttk.Frame(window, padding=(24, 12, 24, 16))
     footer.pack(side="bottom", fill="x")
@@ -76,7 +76,7 @@ def show_activity_dialog(parent, directory, name, on_change=None):
                                     foreground=COLORS["muted"])
     authorization_label.pack(side="left")
 
-    def authorize_web():
+    def authorize_web(daoju=False):
         try:
             session = read_json(directory / "session.json")
         except (ValueError, OSError):
@@ -87,6 +87,12 @@ def show_activity_dialog(parent, directory, name, on_change=None):
         from activity_web_login import show_web_login
 
         def received(cookie):
+            if daoju:
+                save_daoju_authorization(directory, cookie)
+                config.update(load_config(directory))
+                variables["daoju"].set(True)
+                daoju_button.configure(text="已授权 · 更新")
+                return
             target, target_name = save_web_authorization(directory, cookie)
             if target == directory:
                 config.update(load_config(target))
@@ -99,7 +105,7 @@ def show_activity_dialog(parent, directory, name, on_change=None):
             window.after(100, lambda: messagebox.showinfo(
                 "扫码授权成功", f"已更新「{target_name}」的网页登录授权，已自动保存。", parent=window))
 
-        show_web_login(window, received)
+        show_web_login(window, received, account_name=name if daoju else None)
 
     ttk.Button(authorization, text="扫码授权", command=authorize_web).pack(side="right")
     window.checkbox_images = create_checkbox_images(window)
@@ -117,10 +123,14 @@ def show_activity_dialog(parent, directory, name, on_change=None):
 
     selection_bar = ttk.Frame(panel, style="Surface.TFrame")
     selection_bar.pack(fill="x", pady=(0, 8))
-    ttk.Label(selection_bar, text="活动选择", style="Section.TLabel").pack(side="left")
+    ttk.Label(selection_bar, text="自动领奖", style="Section.TLabel").pack(side="left")
+
+    copy_button = None
 
     def update_select_all():
         select_all.configure(text="取消全选" if variables and all(value.get() for value in variables.values()) else "全选")
+        if copy_button is not None:
+            copy_button.configure(state="normal" if variables["wegame26"].get() else "disabled")
 
     def toggle_all():
         checked = not all(value.get() for value in variables.values())
@@ -130,14 +140,39 @@ def show_activity_dialog(parent, directory, name, on_change=None):
 
     select_all = ttk.Button(selection_bar, text="全选", command=toggle_all)
     select_all.pack(side="right")
-    for key, (title, end, url) in available_activities().items():
+
+    def activity_row(end, url):
         row = ttk.Frame(panel, style="Surface.TFrame")
         row.pack(fill="x", pady=3)
+        ttk.Button(row, text="官方页面", command=lambda: webbrowser.open(url)).pack(side="right")
+        ttk.Label(row, text=f"至 {end[:10]}" if end else "长期", style="Hint.TLabel").pack(side="right", padx=10)
+        return row
+
+    copy_date = config["wegame_copy_date"]
+
+    def copy_wegame():
+        nonlocal copy_date
+        try:
+            window.clipboard_clear()
+            window.clipboard_append(ACTIVITIES["wegame26"][2])
+        except tk.TclError:
+            copy_button.configure(text="复制失败，重试")
+            return
+        copy_date = beijing_now().date().isoformat()
+        copy_button.configure(text="已复制 · 请保存")
+
+    for key, (title, end, url) in available_activities().items():
+        row = activity_row(end, url)
         variables[key] = tk.BooleanVar(value=key in config["enabled"])
         checkbox(row, title, variables[key])
         variables[key].trace_add("write", lambda *args: update_select_all())
-        ttk.Button(row, text="官方页面", command=lambda url=url: webbrowser.open(url)).pack(side="right")
-        ttk.Label(row, text=f"至 {end[:10]}" if end else "长期", style="Hint.TLabel").pack(side="right", padx=10)
+        if key == "daoju":
+            daoju_button = ttk.Button(row, text="更新道聚城授权" if config["daoju_cookie"] else "道聚城授权",
+                                      command=lambda: authorize_web(daoju=True))
+            daoju_button.pack(side="right", padx=6)
+        if key == "wegame26":
+            copy_button = ttk.Button(row, text="复制分享链接", command=copy_wegame)
+            copy_button.pack(side="right", padx=6)
     update_select_all()
     ttk.Separator(panel).pack(fill="x", pady=12)
     lottery = tk.BooleanVar(value=config["lottery"])
@@ -145,18 +180,24 @@ def show_activity_dialog(parent, directory, name, on_change=None):
         row = ttk.Frame(panel, style="Surface.TFrame")
         row.pack(fill="x", pady=2)
         checkbox(row, "使用嘉年华免费抽奖次数", lottery)
-    ttk.Label(panel, text="沿用官网已绑定角色；首次领奖自动绑定助手角色。分享、浏览等任务需自行完成。",
+    ttk.Label(panel, text="未绑定的官网活动优先绑定助手角色。盛典补签和回流秘籍会自动访问指定网页。\n"
+                          "组队、浏览助手资讯和游戏任务需本人完成。",
               style="Hint.TLabel", wraplength=710).pack(anchor="w", pady=(10, 12))
+    ttk.Separator(panel).pack(fill="x", pady=8)
+    ttk.Label(panel, text="手动参与", style="Section.TLabel").pack(anchor="w", pady=(0, 4))
+    for title, end, url in available_portals().values():
+        row = activity_row(end, url)
+        ttk.Label(row, text=title, style="Hint.TLabel").pack(side="left")
 
     def save():
         selected = [key for key, variable in variables.items() if variable.get()]
-        if WEB_ACTIVITIES.intersection(selected) and not config["web_cookie"]:
+        if (WEB_ACTIVITIES - {"daoju"}).intersection(selected) and not config["web_cookie"]:
             messagebox.showinfo("需要扫码授权", "所选官网类活动需要网页登录授权，请先点击“扫码授权”。", parent=window)
             return
         try:
             saved = load_config(directory)
             save_config(directory, {**saved, "enabled": selected,
-                                    "lottery": lottery.get()})
+                                    "wegame_copy_date": copy_date, "lottery": lottery.get()})
             if on_change:
                 on_change()
             window.destroy()

@@ -185,6 +185,8 @@ def main(on_qr=None, cancelled=None) -> int:
             if code == "0":
                 info = parse_success_url(msg)
                 info["ts"] = int(time.time())
+                # 保留登录跳转地址：一码双登沿它在登录域名内补齐 ptlogin2 票据。
+                info["_url"] = msg
                 write_json(LOGIN_OUT, info, secret=True)
                 print("登录成功，已写入", LOGIN_OUT)
                 return 0
