@@ -21,6 +21,7 @@ from activity_config import load_config
 from activity_catalog import beijing_now
 from activity_chronicle import current_partner_status, read_partner_status
 from desktop_process import launch_worker, worker_log_path
+from credit_diamond import load_credit_result, load_diamond_result, show_query_dialog
 
 
 def load_accounts(path):
@@ -82,6 +83,7 @@ class DesktopApp:
         ttk.Label(header, text="DNF 助手", style="Title.TLabel").pack(side="left")
         self.overview = tk.StringVar()
         ttk.Label(header, textvariable=self.overview, style="Muted.TLabel").pack(side="left", padx=20, pady=(7, 0))
+        ttk.Button(header, text="信用分 / 黑钻", command=self.query_credit_diamond).pack(side="right", padx=(0, 8))
         ttk.Button(header, text="＋ 扫码添加", command=self.add_account).pack(side="right")
         workspace = ttk.Frame(frame)
         workspace.grid(row=2, column=0, sticky="nsew")
@@ -104,15 +106,15 @@ class DesktopApp:
         self.select_all_button.pack(side="right", padx=6)
         self.pair_button = ttk.Button(account_heading, text="配对编年史搭档", command=self.enqueue_chronicle_pairing)
         self.pair_button.pack(side="right")
-        columns = ("name", "qq", "role", "level", "experience", "completion", "partner", "assistant_login", "web_login", "schedule", "status")
+        columns = ("name", "qq", "role", "level", "experience", "completion", "partner", "assistant_login", "web_login", "schedule", "status", "credit", "diamond")
         table = ttk.Frame(account_panel, style="Surface.TFrame")
         table.pack(fill="both", expand=True)
         self.tree = ttk.Treeview(table, columns=columns, show="tree headings", selectmode="browse", height=4)
         self.tree.column("#0", width=48, minwidth=48, stretch=False, anchor="center")
         self.tree.heading("#0", text="勾选", command=self.toggle_all_checked)
         self.checkbox_images = create_checkbox_images(self.root)
-        for column, title, width in zip(columns, ("备注", "QQ", "角色", "编年", "经验", "任务", "搭档", "助手登录", "网页授权", "定时", "状态"),
-                                        (95, 100, 105, 55, 60, 65, 80, 90, 90, 65, 155)):
+        for column, title, width in zip(columns, ("备注", "QQ", "角色", "编年", "经验", "任务", "搭档", "助手登录", "网页授权", "定时", "状态", "信用分", "黑钻到期"),
+                                        (75, 85, 85, 40, 45, 50, 60, 65, 65, 55, 100, 70, 90)):
             self.tree.heading(column, text=title, anchor="w")
             self.tree.column(column, width=width, minwidth=36, anchor="w")
         fit_table_columns(self.tree)
@@ -201,11 +203,17 @@ class DesktopApp:
             completion = f"{sum(task.get('my_status') == '已领取' for task in tasks)}/{len(tasks)}" if "tasks" in result else "待查询"
             paired = current_partner_status(partner_status, session, month)
             partner = {True: "已配对", False: "未配对", None: "待查询"}[paired]
+            credit_result = load_credit_result(directory)
+            diamond_result = load_diamond_result(directory)
+            credit_text = str(credit_result.get("score")) if credit_result.get("score") is not None else "—"
+            diamond_text = (str(diamond_result.get("expire")).split(" ", 1)[0]
+                            if diamond_result.get("expire") else "—")
             values = (
                 account["name"], session.get("uin") or "未登录", session.get("roleName") or "待同步",
                 result.get("level") or "—", result.get("exp_total") if result.get("exp_total") is not None else "—",
                 completion, partner, assistant_login, web_login, account["time"] if account["enabled"] else "未启用",
-                self.statuses.get(account["id"], "登录已过期" if result.get("auth_expired") else "待执行" if session else "请扫码登录"))
+                self.statuses.get(account["id"], "登录已过期" if result.get("auth_expired") else "待执行" if session else "请扫码登录"),
+                credit_text, diamond_text)
             identifier = account["id"]
             if self.tree.exists(identifier):
                 if tuple(self.tree.item(identifier, "values")) != tuple(str(value) for value in values):
@@ -307,8 +315,8 @@ class DesktopApp:
         menu = tk.Menu(self.tree, tearoff=False)
         menu.add_command(label="执行此账户", command=lambda: self.run_account_menu_action(identifier, "run"))
         menu.add_separator()
-        for label, action in (("活动配置", "activities"), ("备注与定时", "edit"),
-                              ("扫码更新登录", "login")):
+        for label, action in (("活动配置", "activities"), ("信用分 / 黑钻查询", "query"),
+                              ("备注与定时", "edit"), ("扫码更新登录", "login")):
             menu.add_command(label=label, command=lambda action=action: self.run_account_menu_action(identifier, action))
         menu.add_separator()
         menu.add_command(label="删除此账户…", command=lambda: self.run_account_menu_action(identifier, "delete"))
@@ -324,6 +332,9 @@ class DesktopApp:
             return
         if action == "activities":
             self.configure_activities(account)
+            return
+        if action == "query":
+            self.query_credit_diamond(account)
             return
         self.tree.selection_set(identifier)
         if action in ("run", "login"):
@@ -469,6 +480,13 @@ class DesktopApp:
         account = self.one_account()
         if account:
             self.account_dialog(account)
+
+    def query_credit_diamond(self, account=None):
+        account = account or self.one_account()
+        if not account:
+            return
+        self.tree.selection_set(account["id"])
+        show_query_dialog(self.root, account, self.account_path(account), on_update=self.refresh)
 
     def configure_activities(self, account=None):
         account = account or self.one_account()
