@@ -120,6 +120,9 @@ def fit_table_columns(tree):
     columns = tuple(tree["columns"])
     widths = [tree.column(column, "width") for column in columns]
     previous_width = None
+    # 保证日期与授权提示在最小窗口下也能完整显示。
+    font = tkfont.Font(root=tree, font=ttk.Style(tree).lookup("Treeview", "font"))
+    fixed = {"credit": font.measure("信用分") + 26, "diamond": font.measure("2026-12-31") + 16}
 
     def resize(event):
         nonlocal previous_width
@@ -128,12 +131,17 @@ def fit_table_columns(tree):
         previous_width = event.width
         tree_width = tree.column("#0", "width") if "tree" in str(tree["show"]) else 0
         available = max(1, event.width - tree_width - 2)
-        total = sum(widths)
-        allocated = 0
-        for index, (column, width) in enumerate(zip(columns, widths)):
-            target = available - allocated if index == len(columns) - 1 else int(available * width / total)
+        flexible = [(column, w) for column, w in zip(columns, widths) if column not in fixed]
+        for column, width in fixed.items():
+            if column in columns:
+                tree.column(column, width=width, minwidth=width, stretch=False)
+                available -= width
+        total = sum(width for _, width in flexible)
+        for column, width in flexible:
+            target = max(1, round(available * width / total))
             tree.column(column, width=target, minwidth=1, stretch=False)
-            allocated += target
+            available -= target
+            total -= width
 
     tree.bind("<Configure>", resize, add="+")
 

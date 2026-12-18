@@ -1,12 +1,13 @@
 """信用分与黑钻查询：独立的 QQ 网页授权、凭据保存和查询。"""
 import json
+from dataclasses import dataclass
+from pathlib import Path
 import queue
 import re
 import threading
 import time
 import tkinter as tk
-from pathlib import Path
-from tkinter import messagebox, ttk
+from tkinter import ttk
 from urllib.parse import parse_qs, quote, urlparse
 
 import requests
@@ -239,13 +240,16 @@ def _find_value(payload, keys):
 
 
 def query_credit(cookie, uin=""):
-    session = _session()
     headers = {
         "Cookie": cookie,
         "Referer": "https://gamecredit.qq.com/",
         "Accept": "application/json, text/plain, */*",
     }
-    last_error = "信用分接口未返回结果"
+    with _session() as session:
+        return _credit_score(session, headers, uin)
+
+
+def _credit_score(session, headers, uin):
     for endpoint in ("query_common_credit", "credit_info"):
         try:
             payload = _query_json(
@@ -254,254 +258,245 @@ def query_credit(cookie, uin=""):
                 {"uin": uin} if uin else {},
                 headers,
             )
-        except Exception as error:
-            last_error = str(error)
+        except requests.HTTPError as error:
+            if error.response is not None and error.response.status_code in (401, 403):
+                raise
+            continue
+        except (requests.RequestException, ValueError):
             continue
         score = _find_value(payload, ("score", "creditScore", "credit_score", "fontScore"))
         if score is not None:
-            return {"score": str(score), "raw": payload}
-        last_error = str(payload)[:200]
-    raise RuntimeError(f"信用分查询失败：{last_error}")
+            return {"score": str(score)}
+    raise RuntimeError("信用分接口未返回结果")
 
 
 def query_black_diamond(openid, openkey):
-    session = _session()
-    payload = _query_json(
-        session,
-        f"https://api.unipay.qq.com/v1/r/{BLACK_DIAMOND_OFFER}/wechat_query",
-        {
-            "cmd": "7", "pf": "vip_m-50000-html5", "pfkey": "pfkey",
-            "expire_month": "0", "openid": openid, "openkey": openkey,
-            "session_id": "openid", "session_type": "kp_accesstoken",
-            "qq_appid": PAY_CLIENT_ID, "format": "jsonp__myservice",
-        },
-        {"Referer": "https://pay.qq.com/", "User-Agent": UA},
-    )
+    with _session() as session:
+        payload = _query_json(
+            session,
+            f"https://api.unipay.qq.com/v1/r/{BLACK_DIAMOND_OFFER}/wechat_query",
+            {
+                "cmd": "7", "pf": "vip_m-50000-html5", "pfkey": "pfkey",
+                "expire_month": "0", "openid": openid, "openkey": openkey,
+                "session_id": "openid", "session_type": "kp_accesstoken",
+                "qq_appid": PAY_CLIENT_ID, "format": "jsonp__myservice",
+            },
+            {"Referer": "https://pay.qq.com/", "User-Agent": UA},
+        )
     if str(payload.get("ret")) != "0":
-        raise RuntimeError(f"黑钻查询失败：{payload.get('msg') or payload.get('ret')}")
+        raise RuntimeError("黑钻查询失败")
     services = payload.get("service") or payload.get("services") or []
-    if isinstance(services, list) and services:
-        first = services[0] if isinstance(services[0], dict) else {}
-        expire = first.get("end_time") or first.get("expire") or first.get("endTime")
-        start = first.get("start_time") or first.get("startTime") or ""
-        service = first.get("service_name") or first.get("serviceName") or "黑钻"
-        if expire:
-            return {"expire": str(expire), "start": str(start), "service": str(service), "raw": payload}
-    expire = payload.get("end_time") or payload.get("expire") or payload.get("endTime")
-    start = payload.get("start_time") or payload.get("startTime") or ""
-    service = payload.get("service_name") or payload.get("serviceName") or "黑钻"
-    return {"expire": str(expire or "未开通"), "start": str(start), "service": str(service), "raw": payload}
+    first = services[0] if isinstance(services, list) and services else None
+    for source in (first, payload):
+        if isinstance(source, dict):
+            expire = source.get("end_time") or source.get("expire") or source.get("endTime")
+            if expire:
+                return {"expire": str(expire)}
+    return {"expire": "未开通"}
 
 
-def _cookie_path(directory):
-    return Path(directory) / CREDIT_COOKIE_FILE
+SERVICES = {
+    "credit": ("信用分", CREDIT_COOKIE_FILE, CREDIT_RESULT_FILE, "score"),
+    "diamond": ("黑钻", PAY_CREDENTIAL_FILE, DIAMOND_RESULT_FILE, "expire"),
+}
 
 
-def _pay_path(directory):
-    return Path(directory) / PAY_CREDENTIAL_FILE
-
-
-def _credit_result_path(directory):
-    return Path(directory) / CREDIT_RESULT_FILE
-
-
-def _diamond_result_path(directory):
-    return Path(directory) / DIAMOND_RESULT_FILE
-
-
-def load_credit_result(directory):
+def _read(path):
     try:
-        value = read_json(_credit_result_path(directory))
-        return value if isinstance(value, dict) else {}
-    except (OSError, ValueError, TypeError):
+        data = read_json(path)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
         return {}
 
 
-def load_diamond_result(directory):
-    try:
-        value = read_json(_diamond_result_path(directory))
-        return value if isinstance(value, dict) else {}
-    except (OSError, ValueError, TypeError):
-        return {}
+def _query_saved(directory, kind, uin):
+    """只读取该账户对应服务独立保存的授权。未授权时不发起登录。"""
+    _, auth_file, _, field = SERVICES[kind]
+    auth = _read(directory / auth_file)
+    if not uin or (auth.get("uin") and str(auth["uin"]).lstrip("o0") != uin):
+        return None
+    if kind == "credit":
+        if not auth.get("cookie") or not auth.get("uin"):
+            return None
+        result = query_credit(auth["cookie"], uin)
+    else:
+        if not auth.get("openid") or not auth.get("openkey"):
+            return None
+        lifetime = int(auth.get("expires_in") or 0)
+        if lifetime and int(auth.get("saved_at") or 0) + lifetime <= time.time():
+            return None
+        result = query_black_diamond(auth["openid"], auth["openkey"])
+    value = result[field]
+    if value is None or not str(value).strip():
+        raise ValueError("无查询结果")
+    return str(value)
 
 
-def load_credit_cookie(directory):
-    try:
-        value = read_json(_cookie_path(directory))
-        return value if isinstance(value, dict) else {}
-    except (OSError, ValueError, TypeError):
-        return {}
+def _display(kind, value):
+    if kind == "diamond":
+        date = re.match(r"\d{4}-\d{2}-\d{2}", str(value))
+        if date:
+            return date.group()
+    return str(value)
 
 
-def load_pay_credential(directory):
-    try:
-        value = read_json(_pay_path(directory))
-        return value if isinstance(value, dict) else {}
-    except (OSError, ValueError, TypeError):
-        return {}
+@dataclass
+class QueryCell:
+    directory: Path
+    kind: str
+    uin: str
+    text: str = "查询中"
+    pending: bool = False
+    due: float = 0
 
 
-def _save_credit(directory, data):
-    write_json(_cookie_path(directory), data, secret=True)
+class AccountQueries:
+    """两个服务各自串行查询。主线程更新显示和缓存，不占用领奖队列。"""
 
+    def __init__(self):
+        self.jobs = {kind: queue.Queue() for kind in SERVICES}
+        self.results = queue.Queue()
+        self.cells = {}
+        for kind in SERVICES:
+            threading.Thread(target=self._worker, args=(kind,), daemon=True).start()
 
-def _save_pay(directory, data):
-    write_json(_pay_path(directory), data, secret=True)
-
-
-class QueryDialog:
-    """单个账户的信用分/黑钻查询窗口。"""
-
-    def __init__(self, parent, account, directory, on_update=None):
-        self.parent = parent
-        self.account = account
-        self.directory = Path(directory)
-        self.on_update = on_update
-        self.window = tk.Toplevel(parent)
-        self.window.title("信用分 / 黑钻查询")
-        self.window.geometry("520x330")
-        self.window.transient(parent)
-        self.window.grab_set()
-        self.qr_window = None
-        panel = ttk.Frame(self.window, padding=18)
-        panel.pack(fill="both", expand=True)
-        ttk.Label(panel, text=f"账户：{account['name']}", style="Title.TLabel").pack(anchor="w")
-        self.credit_var = tk.StringVar(value="信用分：未查询")
-        self.diamond_var = tk.StringVar(value="黑钻到期：未查询")
-        ttk.Label(panel, textvariable=self.credit_var, style="Section.TLabel").pack(anchor="w", pady=(14, 4))
-        ttk.Label(panel, textvariable=self.diamond_var, style="Section.TLabel").pack(anchor="w", pady=(0, 12))
-        buttons = ttk.Frame(panel)
-        buttons.pack(fill="x", pady=4)
-        self.credit_button = ttk.Button(buttons, text="信用分扫码授权", command=self.login_credit)
-        self.credit_button.pack(side="left", padx=(0, 8))
-        self.pay_button = ttk.Button(buttons, text="黑钻扫码授权", command=self.login_pay)
-        self.pay_button.pack(side="left", padx=(0, 8))
-        ttk.Button(buttons, text="刷新查询", command=self.refresh_queries).pack(side="left")
-        ttk.Button(panel, text="关闭", command=self.window.destroy).pack(anchor="e", pady=(18, 0))
-        self.refresh_labels()
-        credit_saved = load_credit_cookie(self.directory)
-        pay_saved = load_pay_credential(self.directory)
-        if credit_saved.get("cookie"):
-            self.credit_button.configure(text="信用分已保存", state="disabled")
-        if pay_saved.get("openkey"):
-            self.pay_button.configure(text="黑钻已保存", state="disabled")
-        self.window.protocol("WM_DELETE_WINDOW", self.window.destroy)
-
-    def refresh_labels(self):
-        credit = load_credit_result(self.directory)
-        diamond = load_diamond_result(self.directory)
-        self.credit_var.set("信用分：" + (str(credit.get("score")) if credit.get("score") is not None else "未查询"))
-        expire = diamond.get("expire")
-        self.diamond_var.set("黑钻到期：" + (str(expire) if expire else "未查询"))
-
-    def _run_worker(self, generator, on_success):
-        events = queue.Queue()
-
-        def work():
+    def _worker(self, kind):
+        while (cell := self.jobs[kind].get()) is not None:
+            if not cell.pending:
+                continue
             try:
-                for kind, value in generator:
-                    events.put((kind, value))
-            except Exception as error:
-                events.put(("error", str(error)))
+                value = _query_saved(cell.directory, kind, cell.uin)
+                status = "去授权" if value is None else _display(kind, value)
+            except requests.HTTPError as error:
+                value = None
+                status = "去授权" if getattr(error.response, "status_code", None) in (401, 403) else "重试"
+            except Exception:
+                # 原始异常可能含请求地址和授权信息。
+                value, status = None, "重试"
+            self.results.put((cell, value, status))
 
-        def poll():
-            if not self.window.winfo_exists():
+    def values(self, directory, uin):
+        owner = str(uin or "").lstrip("o0")
+        if not owner:
+            self.forget(directory)
+            return "—", "—"
+        for kind, (_, _, file, field) in SERVICES.items():
+            key = directory, kind
+            cell = self.cells.get(key)
+            if cell and cell.uin == owner:
+                continue
+            if cell:
+                cell.pending = False
+            cell = self.cells[key] = QueryCell(directory, kind, owner)
+            cached = _read(directory / file)
+            if cached.get("uin") == owner and cached.get(field) is not None:
+                cell.text = _display(kind, cached[field])
+            self.request(cell)
+        return tuple(self.cells[directory, kind].text for kind in SERVICES)
+
+    def request(self, cell):
+        if cell.pending or self.cells.get((cell.directory, cell.kind)) is not cell:
+            return
+        cell.pending = True
+        if cell.text in ("重试", "去授权"):
+            cell.text = "查询中"
+        self.jobs[cell.kind].put(cell)
+
+    def poll(self):
+        now = time.monotonic()
+        changed = False
+        for cell in self.cells.values():
+            if not cell.pending and now >= cell.due:
+                self.request(cell)
+                changed = True
+        while not self.results.empty():
+            cell, value, status = self.results.get_nowait()
+            if not cell.pending:
+                continue  # 原账户已删除或已切换，不写回迟到的结果。
+            cell.pending = False
+            cell.text = status
+            cell.due = now + (300 if status == "重试" else 1800)
+            changed = True
+            if value is not None and cell.directory.is_dir():
+                _, _, file, field = SERVICES[cell.kind]
+                try:
+                    write_json(cell.directory / file, {field: value, "uin": cell.uin,
+                                                       "updated_at": int(time.time())}, secret=True)
+                except OSError:
+                    pass  # 缓存写入失败时仍展示本次结果。
+        return changed
+
+    def forget(self, directory):
+        for kind in SERVICES:
+            cell = self.cells.pop((directory, kind), None)
+            if cell:
+                cell.pending = False
+
+    def close(self):
+        for cell in self.cells.values():
+            cell.pending = False
+        self.cells.clear()
+        for jobs in self.jobs.values():
+            jobs.put(None)
+
+
+def authorize(parent, directory, kind, uin, on_saved):
+    """仅用户点击需要授权的项目时显示对应二维码，成功后自动刷新该项。"""
+    title, file, _, _ = SERVICES[kind]
+    window = tk.Toplevel(parent)
+    window.title(f"{title}授权 · QQ {uin}")
+    window.transient(parent)
+    window.grab_set()
+    window.bind("<Escape>", lambda _: window.destroy())
+    qr = ttk.Label(window)
+    qr.pack(padx=20, pady=16)
+    status = ttk.Label(window, text="正在获取二维码…")
+    status.pack(padx=20, pady=(0, 18))
+    events = queue.Queue()
+    stopped = threading.Event()
+    window.bind("<Destroy>", lambda event: stopped.set() if event.widget == window else None)
+
+    def work():
+        try:
+            login = _credit_login if kind == "credit" else _pay_login
+            with _session() as session:
+                for event in login(session):
+                    if stopped.is_set():
+                        return
+                    events.put(event)
+        except Exception:
+            events.put(("error", "授权未完成，请关闭后重试"))
+
+    def poll():
+        while not events.empty():
+            event, value = events.get_nowait()
+            if event == "qr":
+                qr.image = tk.PhotoImage(master=window, data=value)
+                qr.configure(image=qr.image)
+            elif event == "status":
+                status.configure(text=value)
+            elif event == "error":
+                status.configure(text=value)
+                qr.configure(image="")
                 return
-            while not events.empty():
-                kind, value = events.get_nowait()
-                if kind == "qr":
-                    self._show_qr(value)
-                elif kind == "success":
-                    self._close_qr()
-                    try:
-                        on_success(value)
-                    except Exception as error:
-                        messagebox.showerror("查询失败", str(error), parent=self.window)
-                elif kind == "error":
-                    self._close_qr()
-                    messagebox.showerror("授权失败", str(value), parent=self.window)
-            self.window.after(100, poll)
+            elif event == "success":
+                if (kind == "credit" or value.get("uin")) and str(value.get("uin", "")).lstrip("o0") != uin:
+                    status.configure(text="QQ 与当前账户不一致，请关闭后重试")
+                    qr.configure(image="")
+                    return
+                try:
+                    owner = _read(directory / "session.json").get("uin")
+                    if str(owner or "").lstrip("o0") != uin:
+                        window.destroy()
+                        return
+                    write_json(directory / file, {**value, "uin": uin}, secret=True)
+                except OSError:
+                    status.configure(text="保存失败，请检查目录权限")
+                    return
+                window.destroy()
+                on_saved()
+                return
+        window.after(100, poll)
 
-        threading.Thread(target=work, daemon=True).start()
-        self.window.after(100, poll)
-
-    def _close_qr(self):
-        if self.qr_window is not None and self.qr_window.winfo_exists():
-            self.qr_window.destroy()
-        self.qr_window = None
-
-    def _show_qr(self, content):
-        self._close_qr()
-        qr_window = tk.Toplevel(self.window)
-        self.qr_window = qr_window
-        qr_window.title("手机 QQ 扫码")
-        qr_window.transient(self.window)
-        image = tk.PhotoImage(master=qr_window, data=content)
-        label = ttk.Label(qr_window, image=image)
-        label.image = image
-        label.pack(padx=18, pady=18)
-        ttk.Label(qr_window, text="扫码后请在手机 QQ 确认").pack(pady=(0, 12))
-
-    def login_credit(self):
-        session = _session()
-
-        def done(data):
-            _save_credit(self.directory, data)
-            self._query_credit(data)
-            self.refresh_labels()
-            if self.on_update:
-                self.on_update()
-
-        self._run_worker(_credit_login(session), done)
-
-    def login_pay(self):
-        session = _session()
-
-        def done(data):
-            _save_pay(self.directory, data)
-            self._query_diamond(data)
-            self.refresh_labels()
-            if self.on_update:
-                self.on_update()
-
-        self._run_worker(_pay_login(session), done)
-
-    def _query_credit(self, data):
-        result = query_credit(data.get("cookie", ""), data.get("uin", ""))
-        result["updated_at"] = int(time.time())
-        write_json(_credit_result_path(self.directory), result)
-        self.credit_var.set(f"信用分：{result['score']}")
-        return result
-
-    def _query_diamond(self, data):
-        result = query_black_diamond(data.get("openid", ""), data.get("openkey", ""))
-        result["updated_at"] = int(time.time())
-        write_json(_diamond_result_path(self.directory), result)
-        self.diamond_var.set(f"黑钻到期：{result['expire']}")
-        return result
-
-    def refresh_queries(self):
-        credit = load_credit_cookie(self.directory)
-        pay = load_pay_credential(self.directory)
-        errors = []
-        if credit.get("cookie"):
-            try:
-                self._query_credit(credit)
-            except Exception as error:
-                errors.append(str(error))
-        if pay.get("openid") and pay.get("openkey"):
-            try:
-                self._query_diamond(pay)
-            except Exception as error:
-                errors.append(str(error))
-        self.refresh_labels()
-        if self.on_update:
-            self.on_update()
-        if errors:
-            messagebox.showwarning("部分查询失败", "\n".join(errors), parent=self.window)
-        if not credit.get("cookie") and not pay.get("openkey"):
-            messagebox.showinfo("提示", "请先扫码授权信用分或黑钻", parent=self.window)
-
-
-def show_query_dialog(parent, account, directory, on_update=None):
-    return QueryDialog(parent, account, directory, on_update)
+    threading.Thread(target=work, daemon=True).start()
+    window.after(100, poll)

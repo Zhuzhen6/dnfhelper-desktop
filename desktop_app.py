@@ -22,7 +22,7 @@ from activity_login import existing_account, website_status
 from activity_catalog import available_activities, beijing_now
 from activity_chronicle import current_partner_status, read_partner_status
 from desktop_process import launch_worker, worker_log_path
-from credit_diamond import load_credit_result, load_diamond_result, show_query_dialog
+from credit_diamond import AccountQueries, SERVICES, authorize
 
 
 def load_accounts(path):
@@ -64,6 +64,8 @@ class DesktopApp:
         self.schedule_retry_after = {}
         self.selected_identifier = None
         self.account_snapshots = {}
+        self.queries = AccountQueries()
+        root.bind("<Destroy>", lambda event: self.queries.close() if event.widget == root else None, add="+")
         self.closing = False
         self.worker_launcher = ThreadPoolExecutor(max_workers=1, thread_name_prefix="dnf-launch")
         self.launch_future = None
@@ -82,7 +84,6 @@ class DesktopApp:
         ttk.Label(header, text="DNF 助手", style="Title.TLabel").pack(side="left")
         self.overview = tk.StringVar()
         ttk.Label(header, textvariable=self.overview, style="Muted.TLabel").pack(side="left", padx=20, pady=(7, 0))
-        ttk.Button(header, text="信用分 / 黑钻", command=self.query_credit_diamond).pack(side="right", padx=(0, 8))
         ttk.Button(header, text="＋ QQ 扫码登录", command=self.add_account).pack(side="right")
         workspace = ttk.Frame(frame)
         workspace.grid(row=2, column=0, sticky="nsew")
@@ -147,7 +148,7 @@ class DesktopApp:
                            ("TG 交流群", "https://t.me/+KcwbvZdqOqU5YmZl")):
             ttk.Button(community, text=title, command=lambda url=url: webbrowser.open(url)).pack(side="left", padx=(0, 8))
         self.tree.bind("<<TreeviewSelect>>", self.update_selection)
-        self.tree.bind("<Button-1>", self.toggle_checked_click)
+        self.tree.bind("<Button-1>", self.account_click)
         self.tree.bind("<space>", self.toggle_checked_keyboard)
         self.tree.bind("<Button-3>", self.show_account_menu)
         if root.tk.call("tk", "windowingsystem") == "aqua":
@@ -177,6 +178,7 @@ class DesktopApp:
         identifiers = {account["id"] for account in self.accounts}
         for identifier in self.tree.get_children():
             if identifier not in identifiers:
+                self.queries.forget(self.directory / "accounts" / identifier)
                 self.tree.delete(identifier)
                 self.account_snapshots.pop(identifier, None)
         for index, account in enumerate(self.accounts):
@@ -199,11 +201,7 @@ class DesktopApp:
             completion = f"{sum(task.get('my_status') == '已领取' for task in tasks)}/{len(tasks)}" if "tasks" in result else "待查询"
             paired = current_partner_status(partner_status, session, month)
             partner = {True: "已配对", False: "未配对", None: "待查询"}[paired]
-            credit_result = load_credit_result(directory)
-            diamond_result = load_diamond_result(directory)
-            credit_text = str(credit_result.get("score")) if credit_result.get("score") is not None else "—"
-            diamond_text = (str(diamond_result.get("expire")).split(" ", 1)[0]
-                            if diamond_result.get("expire") else "—")
+            credit_text, diamond_text = self.queries.values(directory, session.get("uin"))
             values = (
                 account["name"], session.get("uin") or "未登录", session.get("roleName") or "待同步",
                 result.get("level") or "—", result.get("exp_total") if result.get("exp_total") is not None else "—",
@@ -276,9 +274,16 @@ class DesktopApp:
         self.tree.item(identifier, image=self.checkbox_images[identifier in self.checked_accounts])
         self.update_checked_controls()
 
-    def toggle_checked_click(self, event):
-        if self.tree.identify_region(event.x, event.y) == "tree" and self.tree.identify_column(event.x) == "#0":
-            identifier = self.tree.identify_row(event.y)
+    def account_click(self, event):
+        region = self.tree.identify_region(event.x, event.y)
+        column = self.tree.identify_column(event.x)
+        identifier = self.tree.identify_row(event.y)
+        if region == "cell" and identifier:
+            kind = self.tree.column(column, "id")
+            if kind in SERVICES and self.tree.set(identifier, kind) in ("去授权", "重试"):
+                self.service_action(identifier, kind)
+                return "break"
+        if region == "tree" and column == "#0":
             self.tree.selection_set(identifier)
             self.tree.focus(identifier)
             self.tree.focus_set()
@@ -324,9 +329,12 @@ class DesktopApp:
         menu.add_cascade(label="单独执行", menu=single)
         menu.add_command(label="执行记录", command=lambda: self.run_account_menu_action(identifier, "history"))
         menu.add_separator()
-        for label, action in (("活动配置", "activities"), ("信用分 / 黑钻查询", "query"),
-                              ("备注与定时", "edit"), ("QQ 扫码登录", "login"), ("官网授权", "website")):
+        for label, action in (("活动配置", "activities"), ("备注与定时", "edit"),
+                              ("QQ 扫码登录", "login"), ("官网授权", "website")):
             menu.add_command(label=label, command=lambda action=action: self.run_account_menu_action(identifier, action))
+        for kind, (title, *_) in SERVICES.items():
+            if self.tree.set(identifier, kind) in ("去授权", "重试"):
+                menu.add_command(label=title + "授权", command=lambda k=kind: self.service_action(identifier, k, renew=True))
         menu.add_separator()
         menu.add_command(label="删除此账户…", command=lambda: self.run_account_menu_action(identifier, "delete"))
         try:
@@ -345,9 +353,6 @@ class DesktopApp:
             return
         if action == "activities":
             self.configure_activities(account)
-            return
-        if action == "query":
-            self.query_credit_diamond(account)
             return
         self.tree.selection_set(identifier)
         if action in ("run", "login", "website") or action.startswith("run:"):
@@ -492,12 +497,20 @@ class DesktopApp:
         if account:
             self.account_dialog(account)
 
-    def query_credit_diamond(self, account=None):
-        account = account or self.one_account()
-        if not account:
+    def service_action(self, identifier, kind, renew=False):
+        directory = self.directory / "accounts" / identifier
+        cell = self.queries.cells.get((directory, kind))
+        if not cell or self.updating or cell.pending:
             return
-        self.tree.selection_set(account["id"])
-        show_query_dialog(self.root, account, self.account_path(account), on_update=self.refresh)
+
+        def refresh_item():
+            self.queries.request(cell)
+            self.refresh()
+
+        if not renew and self.tree.set(identifier, kind) == "重试":
+            refresh_item()
+        else:
+            authorize(self.root, directory, kind, cell.uin, refresh_item)
 
     def configure_activities(self, account=None):
         account = account or self.one_account()
@@ -668,12 +681,18 @@ class DesktopApp:
         self.log(f"{account['name']}：官网{state}。")
         # 授权完成即可领奖，无需在登录时逐个检查全部活动。
         if not website_only:
+            for kind in SERVICES:
+                cell = self.queries.cells.get((self.account_path(account), kind))
+                if cell:
+                    self.queries.request(cell)
             self.enqueue(account, "details")
 
     def tick(self):
         if self.closing:
             return
         try:
+            if self.queries.poll():
+                self.refresh()
             self.poll_worker_launch()
             if self.process:
                 self.read_output()
