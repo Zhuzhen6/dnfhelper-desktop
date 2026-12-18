@@ -1,5 +1,6 @@
 """QQ 登录后的官网只读验证与账户状态。"""
 from hashlib import sha256
+import re
 
 from requests import RequestException
 
@@ -38,47 +39,65 @@ def record_verification(directory, cookie, valid):
     path = directory / "result.json"
     try:
         result = read_json(path)
-    except (OSError, ValueError):
+    except FileNotFoundError:
         result = {}
     if not isinstance(result, dict):
-        result = {}
+        raise ValueError("账户结果格式错误")
     result.update(web_auth_fingerprint=sha256(cookie.encode()).hexdigest(),
                   web_verified=valid is True, web_auth_expired=valid is False)
-    result.pop("auth_expired", None)
     write_json(path, result, secret=True)
 
 
-def finish_website_login(directory, session):
-    """仅处理本次双登申请中官网也认可的授权。失败不替换旧授权。"""
-    from activity_web_login import website_grant
+def existing_account(directory, uin):
+    """添加已有 QQ 时，官网验证与账户列表使用同一个目录。"""
+    index = directory.parent.parent / "accounts.json"
+    if not index.exists():
+        return directory
+    accounts = read_json(index)
+    if any(item["id"] == directory.name for item in accounts):
+        return directory
+    for item in accounts:
+        identifier = item.get("id", "")
+        if not re.fullmatch("[a-f0-9]{32}", identifier):
+            continue
+        target = directory.parent / identifier
+        try:
+            existing = read_json(target / "session.json")
+        except (OSError, ValueError):
+            continue
+        if isinstance(existing, dict) and str(existing.get("uin", "")).lstrip("o0") == str(uin).lstrip("o0"):
+            return target
+    return directory
+
+
+def check_website(directory, candidate=None, *, cancelled=None):
+    """仅验证用户在官网确认的授权。网络故障不等同于授权失效。"""
     account = read_json(directory / "session.json")
     saved = load_config(directory)["web_cookie"]
-    # 上一次登录的成功标记不能替代本次验证。
-    record_verification(directory, saved, None)
-    candidate = website_grant(session) if session is not None else ""
-    for cookie in dict.fromkeys((candidate, saved)):
-        if not cookie:
-            continue
-        try:
-            verify_website(account, cookie)
-        except WebAuthError:
-            if cookie == saved:
-                record_verification(directory, cookie, False)
-            continue
-        except (ActivityError, RequestException, ValueError, KeyError, TypeError):
-            continue
-        if cookie != saved:
-            save_account_authorization(directory, cookie)
-        record_verification(directory, cookie, True)
-        return True
-    return False
-
-
-def merge_website_login(source, target):
-    """重复添加同一 QQ 时，保留原目录的活动勾选及历史。"""
-    config = load_config(source)
-    if config["web_cookie"] and website_status(config, read_json(source / "result.json")) == "已验证":
-        save_account_authorization(target, config["web_cookie"])
-        record_verification(target, config["web_cookie"], True)
-    else:
-        record_verification(target, load_config(target)["web_cookie"], None)
+    cookie = candidate if candidate is not None else saved
+    if not cookie:
+        record_verification(directory, "", None)
+        return "未授权"
+    try:
+        require_cookie_identity(cookie, account["uin"])
+    except ActivityError:
+        if candidate is not None:
+            raise
+        record_verification(directory, cookie, False)
+        return "已失效"
+    try:
+        verify_website(account, cookie)
+    except WebAuthError:
+        if cookie == saved:
+            record_verification(directory, cookie, False)
+        return "已失效"
+    except (ActivityError, RequestException, ValueError, KeyError, TypeError):
+        if cookie == saved:
+            record_verification(directory, cookie, None)
+        return "待验证"
+    if cancelled is not None and cancelled.is_set():
+        return "待验证"
+    if cookie != saved:
+        save_account_authorization(directory, cookie)
+    record_verification(directory, cookie, True)
+    return "已验证"

@@ -143,6 +143,17 @@ jobs:
           Copy-Item ACTIVITY_GUIDE.md dist\ACTIVITY_GUIDE.md
           Copy-Item THIRD_PARTY_NOTICES.md dist\THIRD_PARTY_NOTICES.md
           Get-FileHash dist\DNFHelperDesktop.exe -Algorithm SHA256 | Format-List
+      - name: 离线检查 exe 内置扫码窗口
+        shell: pwsh
+        timeout-minutes: 2
+        run: |
+          # 留空账户目录，WebView2 初始化后应直接提示未登录，不发起扫码或网络请求。
+          $empty = New-Item -Type Directory -Path (Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString()))
+          $worker = Start-Process -FilePath .\dist\DNFHelperDesktop.exe -ArgumentList @('--worker', ('"' + $empty.FullName + '"'), 'website') -Wait -PassThru
+          $log = Get-Content (Join-Path $empty.FullName 'current.log') -Raw -Encoding UTF8
+          if ($worker.ExitCode -ne 2 -or $log -notmatch '未找到助手账户') {
+            throw "内置扫码窗口检查失败 $log"
+          }
       - name: 检查 exe 独立任务进程与配置加密
         shell: pwsh
         run: |

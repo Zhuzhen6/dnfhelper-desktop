@@ -163,16 +163,22 @@ def parse_success_url(url: str) -> dict:
     return {k: q[k] for k in keep if k in q}
 
 
-def main() -> int:
+def main(on_qr=None, cancelled=None) -> int:
     mode = sys.argv[1] if len(sys.argv) > 1 else "qr"
 
     if mode == "qr":
         st = step_qr()
+        if on_qr:
+            on_qr()
         print(f"二维码已保存：{QR_PNG}")
         print("请用手机 QQ 扫码 → 确认登录。开始轮询（最多 180 秒）…", flush=True)
         last = None
         for i in range(180):
+            if cancelled and cancelled.is_set():
+                return 4
             code, msg = step_poll_once(st)
+            if cancelled and cancelled.is_set():
+                return 4
             if code != last:
                 print(f"  [{i:3d}s] code={code}", flush=True)
                 last = code
@@ -185,7 +191,10 @@ def main() -> int:
             if code in ("65", "1"):
                 print(f"二维码失效或被取消（code={code}），重跑本脚本。")
                 return 2
-            time.sleep(1)
+            if cancelled is None:
+                time.sleep(1)
+            elif cancelled.wait(1):
+                return 4
         print("轮询超时，重跑本脚本出新的二维码。")
         return 3
 

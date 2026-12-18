@@ -4,7 +4,7 @@
 
 Created by 朱圳。
 
-基于 [bingaha/dnfhelper-helper](https://github.com/bingaha/dnfhelper-helper)（源码版本 `883a74b`），沿用 GPL-3.0，保留原许可证。支持 Windows 10/11 x64。
+基于 [bingaha/dnfhelper-helper](https://github.com/bingaha/dnfhelper-helper)（源码版本 `883a74b`），沿用 GPL-3.0，保留原许可证。支持 Windows 10/11 x64。扫码窗口需要 [Microsoft Edge WebView2 运行时](https://developer.microsoft.com/microsoft-edge/webview2/)，系统缺少时请安装 Evergreen 版本。
 
 ## 生成 exe
 
@@ -14,11 +14,11 @@ Created by 朱圳。
 
 打包在本机执行，无需 GitHub Token。macOS 无法使用 PyInstaller 直接生成 Windows exe。本次交付包含源码和打包入口，Windows 打包产物及运行效果仍需在 Windows 验证。
 
-开发运行：`python -m pip install requests==2.32.5`，然后 `python desktop.py`；要求 Python 3.10+、Tk 8.6+。Windows 完成打包后也可双击 `run_desktop.bat` 运行源码。
+开发运行：`python -m pip install -r requirements-desktop.txt`，然后 `python desktop.py`；要求 Python 3.10+、Tk 8.6+。Windows 完成打包后也可双击 `run_desktop.bat` 运行源码。
 
 ## 使用
 
-1. 点击“QQ 扫码双登”，用手机 QQ 扫码确认。助手登录后，程序检查同一 QQ 的官网授权。若官网未确认授权，可补充授权、先领助手奖励或跳过。信用分和黑钻查询的授权相互独立。
+1. 点击“QQ 扫码登录”，用手机 QQ 扫码确认。已有官网授权通过验证后会直接返回主页。首次授权或授权失效时，同一窗口会自动显示官网二维码，请用同一 QQ 再扫一次。可点“暂时跳过”保留助手登录，以后右键账户选“官网授权”。网络超时可在原窗口重试。信用分和黑钻查询的授权相互独立。
 2. 点击“一键领奖”。单账户无需勾选，多账户可选中一行或勾选多行。已勾选账户优先。若正在刷新任务，领奖会自动排队。新账户默认执行编年有礼，首次官网授权后默认勾选当前开放活动。
 3. 官网已绑定的角色照旧领取。首次绑定时，程序使用助手返回的主角色，助手没有标记主角色时使用其列表中的首个角色。自动匹配大区、提交绑定并回查，匹配失败只跳过该活动。只读检查不会绑定或领奖。
 4. 右键账户可以“单独执行”、查看“执行记录”、更改“活动配置”或通过“备注与定时”设置时间。单独执行不占用当天全量定时。最近 30 次实际执行的活动状态按账户保存。
@@ -39,7 +39,7 @@ Created by 朱圳。
 - 每日到点入队，启动或唤醒后若当天已过设定时间，则补执行当天一次。不会补跑之前日期。
 - 定时执行开始前保存当天运行标记，重启不重复自动执行；失败后需手动执行，次日照常定时。
 - 手动执行若已经过当天定时时间，同时记为当天已执行；早于定时时间则不会取消之后的定时。
-- 登录最多运行 5 分钟，单账户活动队列最多运行 2 小时，超时停止。
+- 登录窗口最多运行 10 分钟，单账户活动队列最多运行 2 小时，超时停止。
 - 中断时部分接口可能已经执行成功，无法回滚；请检查任务状态后再执行。
 
 ## 数据与日志

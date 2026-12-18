@@ -117,7 +117,7 @@ class AccountDetails:
         self.note.set(f"更新于 {result.get('tasks_updated_at', '未知')}，{pending} 项待处理。"
                       if "tasks" in result else "已列出所选活动计划；待查询不代表已完成。")
         if expired:
-            self.note.set("助手登录已过期，请右键账户选择“QQ 扫码双登”。")
+            self.note.set("助手登录已过期，请右键账户选择“QQ 扫码登录”。")
 
 
 def show_history(parent, account, directory):

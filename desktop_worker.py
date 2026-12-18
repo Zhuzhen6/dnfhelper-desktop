@@ -92,39 +92,9 @@ def run_worker(directory, action):
     with worker_log_path(directory, action).open("w", encoding="utf-8", buffering=1) as stream:
         sys.stdout = sys.stderr = SafeOutput(stream, directory)
         try:
-            if action == "login":
-                import qq_login
-                import login_new_account
-                # 重新授权时清除旧身份，避免上游设备参数带入旧账户。
-                login_new_account.nc.S.clear()
-                login_new_account.nc._AUTH.clear()
-                sys.argv = ["qq_login.py", "qr"]
-                code = qq_login.main()
-                if code:
-                    return code
-                sys.argv = ["login_new_account.py"]
-                code = login_new_account.main()
-                if code:
-                    return code
-                from activity_login import finish_website_login
-                print("助手已登录，正在验证同一 QQ 的官网授权…")
-                (directory / "qr_login.png").unlink(missing_ok=True)
-                try:
-                    if finish_website_login(directory, qq_login.S):
-                        print("助手与官网均已登录。")
-                    else:
-                        print("未确认官网授权，可选择补充授权。")
-                except Exception as error:
-                    print(f"官网验证未完成（{type(error).__name__}），助手登录已保留。")
-                return 0
-            if action == "verify":
-                from activity_login import finish_website_login
-                try:
-                    if finish_website_login(directory, None):
-                        print("官网授权已验证。")
-                except Exception as error:
-                    print(f"官网授权待验证（{type(error).__name__}）。")
-                action = "check"
+            if action in ("login", "website"):
+                from desktop_login import run_login
+                return run_login(directory, website_only=action == "website")
             if action == "pair":
                 from activity_chronicle import pair_local_chronicle_accounts
                 from peak_client import call

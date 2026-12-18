@@ -2,6 +2,7 @@
 from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
@@ -11,7 +12,8 @@ from activity_catalog import available_activities, ACTIVITIES, WEB_ACTIVITIES
 from activity_config import load_config, save_config, save_account_authorization, validate_config
 from activity_http import ActivityError, WebAuthError
 from activity_ide import ARENA_TASKS, WEGAME_REWARDS, IDE_ACTIVITIES, IdeActivity
-from activity_login import finish_website_login, merge_website_login, website_status
+from activity_login import check_website, existing_account, website_status
+from desktop_login import LoginFlow
 from activity_runner import run_activities
 from activity_tasks import PLANNED_TASKS
 from desktop_storage import read_json, write_json
@@ -22,7 +24,7 @@ class DesktopTests(TestCase):
     def setUp(self):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.directory = Path(tmp.name)
+        self.directory = Path(tmp.name) / "accounts" / ("a" * 32)
         self.account = {"uin": "123456", "userId": "123", "token": "offline"}
         self.cookie = "uin=o123456; skey=offline"
         write_json(self.directory / "session.json", self.account)
@@ -53,41 +55,135 @@ class DesktopTests(TestCase):
         self.assertIn("festival26", available_activities(datetime(2027, 1, 6, 18)))
         self.assertNotIn("festival26", available_activities(datetime(2027, 1, 6, 18, 0, 1)))
 
-    def test_double_login_and_merge(self):
-        with patch("activity_web_login.website_grant", return_value=self.cookie), patch.object(
-                IdeActivity, "__init__", return_value=None), patch.object(
-                IdeActivity, "query_binding", return_value=("43", "456")):
-            self.assertTrue(finish_website_login(self.directory, object()))
-        self.assertEqual(self.status(), "已验证")
-        target = self.directory / "existing"
+    def test_repeat_login_keeps_account_settings(self):
+        target = self.directory.parent / ("b" * 32)
         write_json(target / "session.json", self.account)
+        write_json(target.parent.parent / "accounts.json", [{"id": target.name}])
+        self.assertEqual(existing_account(self.directory, "654321"), self.directory)
+        self.assertEqual(existing_account(self.directory, "o00123456"), target)
         save_config(target, {"enabled": ["phone"], "lottery": True, "web_cookie": self.cookie})
-        merge_website_login(self.directory, target)
+        with patch.object(IdeActivity, "__init__", return_value=None), patch.object(
+                IdeActivity, "query_binding", return_value=("43", "456")), patch(
+                "desktop_login.website_login") as website:
+            self.assertEqual(self.login(), 0)
+            website.assert_not_called()
         config = load_config(target)
         self.assertEqual(config["enabled"], ["phone"])
         self.assertTrue(config["lottery"])
         self.assertEqual(website_status(config, read_json(target / "result.json")), "已验证")
+        self.assertFalse(load_config(self.directory)["web_cookie"])
 
     def test_mismatch_no_write(self):
-        with patch("activity_web_login.website_grant", return_value="uin=o777777; skey=wrong"):
-            self.assertFalse(finish_website_login(self.directory, object()))
-        self.assertEqual(self.status(), "未授权")
+        with self.assertRaises(ActivityError):
+            check_website(self.directory, "uin=o777777; skey=wrong")
         with self.assertRaises(ActivityError):
             save_account_authorization(self.directory, "uin=o111111; skey=wrong")
         self.assertFalse(load_config(self.directory)["web_cookie"])
+        self.assertFalse((self.directory / "result.json").exists())
 
     def test_verification_never_reuses_stale_success(self):
         save_account_authorization(self.directory, self.cookie)
         with patch("activity_login.verify_website", side_effect=[None, requests.Timeout(), WebAuthError("失效")]):
             for expected in ("已验证", "待验证", "已失效"):
-                finish_website_login(self.directory, None)
+                self.assertEqual(check_website(self.directory), expected)
                 self.assertEqual(self.status(), expected)
         self.assertEqual(load_config(self.directory)["web_cookie"], self.cookie)
 
     def test_empty_grant(self):
-        with requests.Session() as client:
-            self.assertFalse(finish_website_login(self.directory, client))
+        self.assertEqual(check_website(self.directory), "未授权")
         self.assertEqual(self.status(), "未授权")
+
+    def login(self, website_only=False, retries=0, assistant_error=None):
+        flow = LoginFlow(self.directory, website_only)
+        self.steps = []
+        def render(web, title, message, image, retry):
+            nonlocal retries
+            self.steps.append((title, message))
+            if retry:
+                if retries:
+                    retries -= 1
+                    flow.retry.set()
+                else:
+                    flow.closed.set()
+        with patch("desktop_login.assistant_login", side_effect=assistant_error) as assistant:
+            flow.run(render)
+            self.assertEqual(assistant.call_count, 0 if website_only else 1)
+        return flow.result
+
+    def test_first_login_continues_to_website(self):
+        def collect(events, stopped):
+            events.put(("qr", b"offline"))
+            events.put(("status", "已扫码"))
+            events.put(("success", self.cookie))
+        with patch("activity_web_login.collect_web_cookie", collect), patch(
+                "activity_login.verify_website") as verify, patch("activity_runner.run_activities") as run:
+            self.assertEqual(self.login(), 0)
+            verify.assert_called_once_with(self.account, self.cookie)
+            run.assert_not_called()
+        self.assertIn("扫码授权官网", [title for title, _ in self.steps])
+        self.assertNotIn(self.cookie, str(self.steps))
+        self.assertEqual(self.status(), "已验证")
+
+    def test_retry_wrong_qq_does_not_restart_assistant(self):
+        grants = iter(["uin=o654321; skey=wrong", self.cookie])
+        def collect(events, stopped):
+            events.put(("success", next(grants)))
+        with patch("activity_web_login.collect_web_cookie", collect), patch(
+                "activity_login.verify_website") as verify:
+            self.assertEqual(self.login(retries=1), 0)
+            verify.assert_called_once_with(self.account, self.cookie)
+        self.assertIn("不一致", str(self.steps))
+        self.assertEqual(self.status(), "已验证")
+
+    def test_skip_preserves_assistant(self):
+        def skip(directory, show, closed):
+            closed.set()
+        with patch("desktop_login.website_login", side_effect=skip):
+            self.assertEqual(self.login(), 0)
+            self.assertEqual(self.login(website_only=True), 4)
+        self.assertEqual(read_json(self.directory / "session.json"), self.account)
+        self.assertEqual(self.status(), "未授权")
+
+    def test_assistant_cancel_never_opens_website(self):
+        with patch("desktop_login.website_login") as website:
+            self.assertEqual(self.login(assistant_error=ActivityError("已取消")), 4)
+            website.assert_not_called()
+
+    def test_website_only_keeps_expired_assistant_and_history(self):
+        write_json(self.directory / "result.json", {"auth_expired": True, "history": [1]})
+        save_account_authorization(self.directory, self.cookie)
+        with patch("activity_login.verify_website", side_effect=[requests.Timeout(), None]), patch(
+                "desktop_login.website_login") as website:
+            self.assertEqual(self.login(website_only=True, retries=1), 0)
+            website.assert_not_called()
+        self.assertTrue(self.result()["auth_expired"])
+        self.assertEqual(self.result()["history"], [1])
+        self.assertEqual(self.status(), "已验证")
+
+    def test_expired_website_requests_new_scan(self):
+        save_account_authorization(self.directory, self.cookie)
+        with patch("activity_login.verify_website", side_effect=WebAuthError("expired")), patch(
+                "desktop_login.website_login", side_effect=ActivityError("已取消")) as website:
+            self.assertEqual(self.login(website_only=True), 4)
+            website.assert_called_once()
+        self.assertEqual(self.status(), "已失效")
+
+    def test_skip_during_verification_does_not_store_new_authorization(self):
+        closed = Event()
+        with patch("activity_login.verify_website", side_effect=lambda *_: closed.set()):
+            check_website(self.directory, self.cookie, cancelled=closed)
+        self.assertFalse(load_config(self.directory)["web_cookie"])
+
+    def test_website_only_without_account_never_starts_a_scan(self):
+        (self.directory / "session.json").unlink()
+        with patch("desktop_login.website_login") as website:
+            self.assertEqual(self.login(website_only=True), 2)
+            website.assert_not_called()
+
+    def test_unverified_candidate_is_not_saved(self):
+        with patch("activity_login.verify_website", side_effect=requests.Timeout()):
+            self.assertEqual(check_website(self.directory, self.cookie), "待验证")
+        self.assertFalse(load_config(self.directory)["web_cookie"])
 
     def activity(self, key, lottery=False):
         http = Mock()

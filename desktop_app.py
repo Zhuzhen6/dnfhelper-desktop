@@ -17,9 +17,8 @@ from desktop_storage import data_directory, read_json, write_json
 from desktop_theme import COLORS, apply_theme, create_checkbox_images, fit_table_columns, style_log
 from desktop_details import AccountDetails, read_account_snapshot, snapshot_signature
 from activity_dialog import show_activity_dialog
-from activity_config import load_config, save_account_authorization
-from activity_http import ActivityError
-from activity_login import merge_website_login, website_status
+from activity_config import load_config
+from activity_login import existing_account, website_status
 from activity_catalog import available_activities, beijing_now
 from activity_chronicle import current_partner_status, read_partner_status
 from desktop_process import launch_worker, worker_log_path
@@ -57,13 +56,10 @@ class DesktopApp:
         self.started = 0
         self.offset = 0
         self.cancelled = False
-        self.qr_window = None
-        self.qr_image = None
         self.adding_account = None
         self.statuses = {}
         self.checked_accounts = set()
         self.updating = False
-        self.awaiting_web = set()
         self.details_requested_at = {}
         self.schedule_retry_after = {}
         self.selected_identifier = None
@@ -87,7 +83,7 @@ class DesktopApp:
         self.overview = tk.StringVar()
         ttk.Label(header, textvariable=self.overview, style="Muted.TLabel").pack(side="left", padx=20, pady=(7, 0))
         ttk.Button(header, text="信用分 / 黑钻", command=self.query_credit_diamond).pack(side="right", padx=(0, 8))
-        ttk.Button(header, text="＋ QQ 扫码双登", command=self.add_account).pack(side="right")
+        ttk.Button(header, text="＋ QQ 扫码登录", command=self.add_account).pack(side="right")
         workspace = ttk.Frame(frame)
         workspace.grid(row=2, column=0, sticky="nsew")
         workspace.columnconfigure(0, weight=1)
@@ -122,7 +118,7 @@ class DesktopApp:
             self.tree.column(column, width=width, minwidth=36, anchor="w")
         fit_table_columns(self.tree)
         self.tree.pack(fill="both", expand=True)
-        self.empty_label = ttk.Label(table, text="还没有账户\n点击顶部“QQ 扫码双登”开始。",
+        self.empty_label = ttk.Label(table, text="还没有账户\n点击顶部“QQ 扫码登录”开始。",
                                      style="Hint.TLabel", justify="center")
         self.notice = tk.StringVar(value="就绪")
         log_panel = ttk.Frame(frame, style="Panel.TFrame", padding=(10, 8))
@@ -329,7 +325,7 @@ class DesktopApp:
         menu.add_command(label="执行记录", command=lambda: self.run_account_menu_action(identifier, "history"))
         menu.add_separator()
         for label, action in (("活动配置", "activities"), ("信用分 / 黑钻查询", "query"),
-                              ("备注与定时", "edit"), ("QQ 扫码双登", "login")):
+                              ("备注与定时", "edit"), ("QQ 扫码登录", "login"), ("官网授权", "website")):
             menu.add_command(label=label, command=lambda action=action: self.run_account_menu_action(identifier, action))
         menu.add_separator()
         menu.add_command(label="删除此账户…", command=lambda: self.run_account_menu_action(identifier, "delete"))
@@ -354,7 +350,7 @@ class DesktopApp:
             self.query_credit_diamond(account)
             return
         self.tree.selection_set(identifier)
-        if action in ("run", "login") or action.startswith("run:"):
+        if action in ("run", "login", "website") or action.startswith("run:"):
             self.enqueue(account, action)
             return
         commands = {"edit": self.edit_account,
@@ -390,7 +386,9 @@ class DesktopApp:
                 or any(action == "pair" for _, action in self.queue))
 
     def is_busy(self, account):
-        return (account["id"] in self.awaiting_web or self.is_pairing()
+        # 新增账户在扫码后才知道 QQ，期间避免另一个操作修改同一账户。
+        return ((self.adding_account is not None and self.adding_account is not account)
+                or self.is_pairing()
                 or (self.current and self.current[0]["id"] == account["id"])
                 or any(queued[0]["id"] == account["id"] for queued in self.queue))
 
@@ -459,23 +457,15 @@ class DesktopApp:
                 session = read_json(path / "session.json")
                 if any(not session.get(key) for key in ("uin", "userId", "token")):
                     raise ValueError("登录态不完整")
-                for existing in self.accounts:
-                    existing_path = self.account_path(existing) / "session.json"
-                    try:
-                        saved = read_json(existing_path)
-                    except (OSError, ValueError):
-                        continue
-                    if str(saved.get("uin")) == str(session["uin"]):
-                        write_json(existing_path, session, secret=True)
-                        try:
-                            merge_website_login(path, existing_path.parent)
-                        except (ValueError, OSError, ActivityError):
-                            self.log("助手已更新，官网授权未同步，请在活动配置中确认。")
-                        self.statuses[existing["id"]] = "登录已更新，正在检查任务"
-                        self.refresh()
-                        self.tree.selection_set(existing["id"])
-                        self.log(f"已更新账户「{existing['name']}」的登录，保留原有备注、定时和活动配置。")
-                        return existing
+                target = existing_account(path, session["uin"])
+                if target != path:
+                    existing = next((item for item in self.accounts if item["id"] == target.name), None)
+                    if existing is None:
+                        raise ValueError("账户记录已变更")
+                    write_json(target / "session.json", session, secret=True)
+                    self.refresh()
+                    self.log(f"已更新账户「{existing['name']}」的登录，保留原有备注、定时和活动配置。")
+                    return existing
                 account["name"] = str(session.get("nickname") or f"QQ {session['uin']}")[:40]
                 updated = [*self.accounts, account]
                 write_json(self.directory / "accounts.json", updated)
@@ -571,15 +561,16 @@ class DesktopApp:
         if self.updating:
             self.log("正在更新，暂不启动任务。")
             return
-        if action == "run" or action.startswith("run:"):
-            # 主动领奖可替换待执行的只读刷新，也可在已开始的刷新之后排队一次。
-            passive = ("check", "verify", "details")
-            self.queue = deque((a, op) for a, op in self.queue if a != account or op not in ("check", "details"))
+        if action in ("login", "website", "run") or action.startswith("run:"):
+            # 用户操作优先于排队中的只读刷新，已开始的刷新结束后再执行一次。
+            passive = ("check", "details")
+            self.queue = deque((a, op) for a, op in self.queue if a != account or op not in passive)
             running_check = self.current and self.current[0] == account and self.current[1] in passive
             pending = [op for a, op in self.queue if a == account]
-            if not self.is_pairing() and ((running_check and not pending) or pending == ["verify"]):
+            if not self.is_pairing() and running_check and not pending:
                 self.queue.append((account, action))
-                self.log(f"{account['name']}：检查完成后自动领奖")
+                next_step = {"website": "打开官网授权", "login": "打开助手登录"}.get(action, "自动领奖")
+                self.log(f"{account['name']}：检查完成后{next_step}")
                 return
         if self.is_busy(account):
             if action != "details":
@@ -629,7 +620,7 @@ class DesktopApp:
             elif action == "pair":
                 self.log("正在配对本机编年史搭档")
             elif action != "details":
-                states = {"login": "等待扫码", "run": "领奖中", "check": "检查中", "verify": "验证中"}
+                states = {"login": "等待扫码", "website": "官网授权中", "run": "领奖中", "check": "检查中"}
                 self.statuses[account["id"]] = states[action.partition(":")[0]]
                 self.log(f"{account['name']}：{self.statuses[account['id']]}")
         except OSError as error:
@@ -663,77 +654,21 @@ class DesktopApp:
         except OSError:
             pass
 
-    def show_qr(self):
-        if self.current[1] != "login":
-            return
-        path = self.account_path(self.current[0]) / "qr_login.png"
-        if self.qr_window:
-            if not path.exists():
-                self.qr_preview.configure(image="", text="正在验证官网授权…")
-            return
-        if not path.exists():
-            return
-        try:
-            self.qr_image = tk.PhotoImage(file=str(path))
-        except tk.TclError:
-            return
-        window = tk.Toplevel(self.root)
-        self.qr_window = window
-        window.title(f"QQ 扫码双登 · {self.current[0]['name']}")
-        window.transient(self.root)
-        ttk.Label(window, text="手机 QQ 扫码确认后，将登录助手并验证同一账号的官网授权。", padding=16).pack()
-        self.qr_preview = ttk.Label(window, image=self.qr_image, padding=16)
-        self.qr_preview.pack()
-        ttk.Button(window, text="取消登录", command=self.stop).pack(pady=16)
-        window.protocol("WM_DELETE_WINDOW", self.stop)
-        window.bind("<Escape>", lambda event: self.stop())
-
-    def after_login(self, account):
-        directory = self.account_path(account)
+    def after_login(self, account, website_only=False):
         self.set_all_checked(False)
         self.tree.selection_set(account["id"])
         self.details_requested_at[account["id"]] = time.monotonic()
-        state = self.account_snapshots[account["id"]][3]
-        if state == "已验证":
-            self.log(f"{account['name']}：助手和官网均已验证。")
-            self.enqueue(account, "check")
-            return
-        dialog = tk.Toplevel(self.root)
-        self.awaiting_web.add(account["id"])
-        dialog.title(f"助手已登录 · {account['name']}")
-        dialog.transient(self.root)
-        dialog.grab_set()
-        panel = ttk.Frame(dialog, padding=20)
-        panel.pack()
-        ttk.Label(panel, text=f"助手已登录，官网{state}", style="Section.TLabel").pack(anchor="w")
-        ttk.Label(panel, text="只使用编年有礼可跳过。官网活动需要同一 QQ 的授权。").pack(pady=14)
-
-        def finish(action="check"):
-            self.awaiting_web.discard(account["id"])
-            dialog.destroy()
+        _, _, result, state, _ = self.account_snapshots[account["id"]]
+        if not website_only and result.get("auth_expired"):
+            path = self.account_path(account) / "result.json"
+            updated = read_json(path)
+            updated.pop("auth_expired", None)
+            write_json(path, updated, secret=True)
             self.refresh()
-            if account in self.accounts:
-                self.enqueue(account, action)
-
-        def authorize():
-            from activity_web_login import show_web_login
-
-            def received(cookie):
-                save_account_authorization(directory, cookie)
-                dialog.after_idle(lambda: finish("verify"))
-
-            show_web_login(dialog, received, account["name"])
-
-        ttk.Button(panel, text="补充官网授权", style="Primary.TButton", command=authorize).pack(side="right")
-        try:
-            enabled = load_config(directory)["enabled"]
-        except (ValueError, OSError):
-            enabled = []
-        if "chronicle" in enabled:
-            ttk.Button(panel, text="先领助手奖励", command=lambda: finish("run:chronicle")).pack(side="right", padx=8)
-        ttk.Button(panel, text="暂时跳过", command=finish).pack(side="right")
-        dialog.protocol("WM_DELETE_WINDOW", finish)
-        dialog.bind("<Escape>", lambda event: finish())
+        self.log(f"{account['name']}：官网{state}。")
+        # 授权完成即可领奖，无需在登录时逐个检查全部活动。
+        if not website_only:
+            self.enqueue(account, "details")
 
     def tick(self):
         if self.closing:
@@ -742,9 +677,8 @@ class DesktopApp:
             self.poll_worker_launch()
             if self.process:
                 self.read_output()
-                self.show_qr()
                 code = self.process.poll()
-                limit = 300 if self.current[1] == "login" else 7200
+                limit = 600 if self.current[1] in ("login", "website") else 7200
                 if code is None and time.monotonic() - self.started > limit:
                     self.log("执行超时，正在停止；可检查网络后重新执行")
                     self.stop()
@@ -752,7 +686,9 @@ class DesktopApp:
                     self.read_output()
                     account, action = self.current
                     status = ("已停止，部分任务可能已完成" if self.cancelled else
-                              "登录成功" if action == "login" and code == 0 else
+                              "助手已登录" if action == "login" and code == 0 else
+                              "已取消登录" if action == "login" and code == 4 else
+                              "已跳过官网授权" if action == "website" and code == 4 else
                               "任务详情已刷新（未执行任务）" if action == "details" and code == 0 else
                               "完成" if code == 0 else
                               "有待处理项目，请查看日志" if code == 1 and action != "login" else
@@ -775,12 +711,10 @@ class DesktopApp:
                     login_account = self.finish_account_addition(account, action == "login" and code == 0 and not self.cancelled)
                     for filename in ("qq_oauth.json", "qr_state.json", "qr_login.png"):
                         (self.account_path(account) / filename).unlink(missing_ok=True)
-                    if self.qr_window:
-                        self.qr_window.destroy()
-                        self.qr_window = None
-                        self.qr_image = None
                     self.process = self.current = None
                     self.refresh()
+                    if action == "website" and code == 0 and not self.cancelled:
+                        self.after_login(account, website_only=True)
                     if action == "login" and code == 0 and not self.cancelled:
                         target = login_account or (account if account in self.accounts else None)
                         if target:
