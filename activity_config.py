@@ -23,7 +23,9 @@ def validate_config(config):
     result = {**default_config(config.get("web_cookie", "")), **config}
     enabled = result["enabled"]
     if (not isinstance(enabled, list)
-            or any(not isinstance(key, str) or key not in ACTIVITIES for key in enabled)
+            or any(not isinstance(key, str)
+                   or (key not in ACTIVITIES and not re.fullmatch(r"custom_[a-z0-9]{6,20}", key))
+                   for key in enabled)
             or len(set(enabled)) != len(enabled)):
         raise ValueError("活动列表包含未知或重复项目")
     if not isinstance(result["lottery"], bool):

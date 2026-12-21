@@ -19,7 +19,7 @@ from desktop_details import AccountDetails, read_account_snapshot, snapshot_sign
 from activity_dialog import show_activity_dialog
 from activity_config import load_config
 from activity_login import existing_account, website_status
-from activity_catalog import available_activities, beijing_now
+from activity_catalog import available_all_activities, beijing_now
 from activity_chronicle import current_partner_status, read_partner_status
 from desktop_process import launch_worker, worker_log_path
 from credit_diamond import AccountQueries, SERVICES, authorize_credit
@@ -164,7 +164,7 @@ class DesktopApp:
                     and not result.get("auth_expired")
                     and current_partner_status(partner_status, session, month) is None):
                 self.enqueue(account, "details")
-        root.after(500, self.tick)
+        root.after(300, self.tick)
 
     def account_path(self, account):
         return self.directory / "accounts" / account["id"]
@@ -324,7 +324,7 @@ class DesktopApp:
             enabled = load_config(self.account_path(account))["enabled"]
         except (OSError, ValueError, StopIteration):
             enabled = []
-        for key, (title, _, _) in available_activities().items():
+        for key, (title, _, _) in available_all_activities().items():
             if key in enabled:
                 single.add_command(label=title, command=lambda key=key: self.run_account_menu_action(identifier, "run:" + key))
         if single.index("end") is None:
@@ -780,7 +780,7 @@ class DesktopApp:
         except (OSError, ValueError, tk.TclError) as error:
             self.log(f"操作异常：{type(error).__name__}，请检查本机文件权限")
         finally:
-            self.root.after(500, self.tick)
+            self.root.after(300, self.tick)
 
     def stop(self):
         for account, action in self.queue:

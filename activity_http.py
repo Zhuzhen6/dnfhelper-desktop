@@ -12,6 +12,12 @@ ALLOWED_HOSTS = {"comm.aci.game.qq.com", "comm.ams.game.qq.com", "x6m5.ams.game.
                  "agw.xinyue.qq.com"}
 
 
+def is_allowed_activity_host(hostname):
+    """只允许向腾讯官方 HTTPS 域名发送活动凭证。"""
+    host = (hostname or "").lower().rstrip(".")
+    return host in ALLOWED_HOSTS or host == "qq.com" or host.endswith(".qq.com")
+
+
 class ActivityError(Exception):
     """可以直接向用户展示的业务错误。"""
     def __init__(self, message, code=None):
@@ -98,7 +104,7 @@ class ActivityHttp:
 
     def request(self, method, url, **options):
         parsed = urlparse(url)
-        if parsed.scheme != "https" or parsed.hostname not in ALLOWED_HOSTS:
+        if parsed.scheme != "https" or not is_allowed_activity_host(parsed.hostname):
             raise ActivityError("拒绝向非活动域名发送凭证")
         delay = 2 - (time.monotonic() - self.last_request)
         if delay > 0:

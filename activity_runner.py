@@ -1,8 +1,10 @@
 """按账户配置串行执行活动，一个活动失败不影响后续活动。"""
-from activity_catalog import available_activities
+from activity_catalog import available_all_activities
 from activity_benefits import STEPS, run_benefits
+from activity_custom import run_custom
 from activity_config import load_config
 from activity_http import ActivityError, ActivityHttp, run_step
+from activity_rules import load_rules
 from desktop_storage import read_json
 from desktop_tasks import normalize_tasks
 from datetime import datetime
@@ -11,7 +13,8 @@ from hashlib import sha256
 
 def run_activities(directory, check_only=False, details_only=False, only=None):
     config = load_config(directory)
-    catalog = available_activities()
+    catalog = available_all_activities()
+    rules = load_rules()
     if only is not None:
         if only not in catalog or only not in config["enabled"]:
             raise ActivityError("活动已经结束或未勾选，请重新查看活动配置")
@@ -70,6 +73,10 @@ def run_activities(directory, check_only=False, details_only=False, only=None):
                         summary["tasks_updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                 elif key in STEPS:
                     run_benefits(http, key, session, config, summary, check_only)
+                elif key in rules:
+                    if summary.get("web_auth_expired"):
+                        raise ActivityError("网页授权已过期，跳过本活动，请重新扫码")
+                    run_custom(http, rules[key], session, config, summary, check_only)
                 elif summary.get("web_auth_expired"):
                     raise ActivityError("网页授权已过期，跳过本活动，请重新扫码")
                 else:

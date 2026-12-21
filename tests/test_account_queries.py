@@ -265,6 +265,24 @@ class QueryResponseTests(TestCase):
         context.cookies.assert_not_called()
         page.goto.assert_called_once()
 
+    def test_credit_login_streams_qr_to_login_window(self):
+        context = Mock()
+        page = context.new_page.return_value
+        page.is_closed.return_value = False
+        page.url = "https://graph.qq.com/oauth2.0/show?which=Login"
+        frame = Mock(url="https://xui.ptlogin2.qq.com/cgi-bin/xlogin")
+        frame.locator.return_value.get_attribute.return_value = (
+            "https://xui.ptlogin2.qq.com/ssl/ptqrshow?appid=716027609&t=abc")
+        page.frames = [frame]
+        context.request.get.return_value.body.return_value = b"\x89PNG\r\n"
+        on_qr = Mock()
+        with patch.object(cd.time, "monotonic", side_effect=[0, 1, 2, 12]):
+            with self.assertRaisesRegex(cd.CreditLoginError, "QQ 登录页"):
+                cd.credit_login(context, Event(), page=page, on_qr=on_qr)
+        on_qr.assert_called_once_with(b"\x89PNG\r\n")
+        context.request.get.assert_called_once()
+        context.cookies.assert_not_called()
+
     def test_credit_login_accepts_delayed_callback_and_checks_login_status(self):
         context = Mock()
         page = context.new_page.return_value
@@ -276,18 +294,137 @@ class QueryResponseTests(TestCase):
         def delayed_response(_):
             response = Mock(url=cd.CREDIT_ORIGIN + "/connect?code=sample", ok=True)
             response.frame.url = cd.CREDIT_REDIRECT + "&state=current&code=sample"
-            page.on.call_args.args[1](response)
+            for call in page.on.call_args_list:
+                if call.args[0] == "response":
+                    call.args[1](response)
 
         page.wait_for_timeout.side_effect = delayed_response
         context.request.get.return_value.json.return_value = {"err": 0, "data": {"login_type": "1"}}
         with patch.object(cd.time, "monotonic", side_effect=[0, 5]), patch.object(
                 cd.secrets, "token_urlsafe", return_value="current"):
-            self.assertEqual(cd.credit_login(context, Event()), {"uin": "123456", "cookie": "gs_id=mock"})
+            self.assertEqual(cd.credit_login(context, Event()),
+                             {"uin": "123456", "cookie": "uin=o00123456; gs_id=mock"})
         page.close.assert_called_once()
         context.request.get.return_value.json.return_value = {"err": -6}
         with self.assertRaisesRegex(cd.CreditLoginError, "未确认"):
             cd.credit_login(context, Event())
         context.cookies.assert_called_once()
+
+    def test_credit_login_recovers_callback_after_page_already_refreshed(self):
+        context = Mock()
+        page = context.new_page.return_value
+        page.is_closed.return_value = False
+        context.cookies.return_value = [
+            {"domain": ".qq.com", "name": "uin", "value": "o00123456"},
+            {"domain": "gamecredit.qq.com", "name": "gs_id", "value": "mock"}]
+        handlers = {}
+
+        def delayed(_):
+            for call in page.on.call_args_list:
+                handlers[call.args[0]] = call.args[1]
+            frame = Mock(url=cd.CREDIT_REDIRECT + "&state=current&code=sample")
+            response = Mock(url=cd.CREDIT_ORIGIN + "/connect?code=sample", ok=True)
+            # 页面已刷新，帧地址不再带 code/state，只有导航历史里留有回调参数。
+            response.frame.url = cd.CREDIT_REDIRECT
+            handlers["framenavigated"](frame)
+            handlers["response"](response)
+
+        page.wait_for_timeout.side_effect = delayed
+        context.request.get.return_value.json.return_value = {"err": 0, "data": {"login_type": "1"}}
+        with patch.object(cd.time, "monotonic", side_effect=[0, 5]), patch.object(
+                cd.secrets, "token_urlsafe", return_value="current"):
+            self.assertEqual(cd.credit_login(context, Event()),
+                             {"uin": "123456", "cookie": "uin=o00123456; gs_id=mock"})
+
+    def test_credit_scan_without_uin_cookie_uses_qlogin_uid_or_expected_account(self):
+        context = Mock()
+        callback = cd.CREDIT_REDIRECT + "&state=current&code=mock"
+        context.cookies.return_value = [
+            {"domain": ".qq.com", "name": "qlogin_uid", "value": "o00295111806"},
+            {"domain": "gamecredit.qq.com", "name": "gs_id", "value": "mock"}]
+        self.assertEqual(cd._credit_grant(context, "current", callback),
+                         {"uin": "295111806", "cookie": "qlogin_uid=o00295111806; gs_id=mock"})
+        # 账号不符时不接受。
+        self.assertIsNone(cd._credit_grant(context, "current", callback, expected_uin="3507231896"))
+        # 只有 gamecredit 自家 Cookie 时，用调用方期望的 QQ 兜底。
+        context.cookies.return_value = [
+            {"domain": "gamecredit.qq.com", "name": "gs_id", "value": "mock"}]
+        self.assertEqual(cd._credit_grant(context, "current", callback, expected_uin="295111806"),
+                         {"uin": "295111806", "cookie": "gs_id=mock"})
+        self.assertIsNone(cd._credit_grant(context, "current", callback))
+
+    def test_encrypted_qlogin_uid_is_not_mistaken_for_qq_number(self):
+        context = Mock()
+        callback = cd.CREDIT_REDIRECT + "&state=current&code=mock"
+        # 真实扫码时 qlogin_uid 可能是加密串（含十六进制字符），不能靠数字猜测 QQ 号。
+        context.cookies.return_value = [
+            {"domain": ".qq.com", "name": "qlogin_uid", "value": "o0a1B2c3D4e5F60718293a4b5c6d7e8f90"},
+            {"domain": "gamecredit.qq.com", "name": "gs_id", "value": "mock"}]
+        self.assertEqual(cd._credit_grant(context, "current", callback, expected_uin="295111806"),
+                         {"uin": "295111806", "cookie": "qlogin_uid=o0a1B2c3D4e5F60718293a4b5c6d7e8f90; gs_id=mock"})
+        # 加密串提取出的数字不能再与期望账户冲突。
+        self.assertIsNone(cd._credit_grant(context, "current", callback))
+
+    def test_credit_scan_with_other_qq_nickname_is_rejected(self):
+        context = Mock()
+        page = context.new_page.return_value
+        page.is_closed.return_value = False
+        handlers = {}
+
+        def delayed(_):
+            for call in page.on.call_args_list:
+                handlers[call.args[0]] = call.args[1]
+            response = Mock(url=cd.CREDIT_ORIGIN + "/connect?code=sample", ok=True)
+            response.frame.url = cd.CREDIT_REDIRECT + "&state=current&code=sample"
+            handlers["response"](response)
+
+        page.wait_for_timeout.side_effect = delayed
+        # 头像地址带 dst_uin 且与当前账户不符 → 拒绝。
+        context.request.get.return_value.json.return_value = {
+            "err": 0, "data": {"login_type": "1", "nickname": "别的号",
+                               "head_url": "https://q.qlogo.cn/headimg_dl?dst_uin=3507231896&spec=640"}}
+        context.cookies.return_value = [
+            {"domain": "gamecredit.qq.com", "name": "gs_id", "value": "mock"}]
+        with patch.object(cd.time, "monotonic", side_effect=[0, 5]), patch.object(
+                cd.secrets, "token_urlsafe", return_value="current"):
+            with self.assertRaisesRegex(cd.CreditLoginError, "与当前账户不一致"):
+                cd.credit_login(context, Event(), expected_uin="295111806", expected_nickname="第一感觉")
+        context.cookies.assert_not_called()
+
+    def test_credit_scan_tolerates_nickname_encoding_or_rename(self):
+        context = Mock()
+        page = context.new_page.return_value
+        page.is_closed.return_value = False
+        handlers = {}
+
+        def delayed(_):
+            for call in page.on.call_args_list:
+                handlers[call.args[0]] = call.args[1]
+            response = Mock(url=cd.CREDIT_ORIGIN + "/connect?code=sample", ok=True)
+            response.frame.url = cd.CREDIT_REDIRECT + "&state=current&code=sample"
+            handlers["response"](response)
+
+        page.wait_for_timeout.side_effect = delayed
+        # 头像 uin 与当前账户一致，昵称即使编码不同或已改名也放行。
+        context.request.get.return_value.json.return_value = {
+            "err": 0, "data": {"login_type": "1", "nickname": "%E7%AC%AC%E4%B8%80%E6%84%9F%E8%A7%89",
+                               "head_url": "https://q.qlogo.cn/headimg_dl?dst_uin=295111806&spec=640"}}
+        context.cookies.return_value = [
+            {"domain": ".qq.com", "name": "qlogin_uid", "value": "o0a1b2c3d4e5f60718"},
+            {"domain": "gamecredit.qq.com", "name": "gs_id", "value": "mock"}]
+        with patch.object(cd.time, "monotonic", side_effect=[0, 5]), patch.object(
+                cd.secrets, "token_urlsafe", return_value="current"):
+            self.assertEqual(cd.credit_login(context, Event(), expected_uin="295111806",
+                                             expected_nickname="第一感觉"),
+                             {"uin": "295111806", "cookie": "qlogin_uid=o0a1b2c3d4e5f60718; gs_id=mock"})
+
+    def test_nickname_forms_and_head_uin(self):
+        self.assertTrue(cd._same_nickname("第一感觉", "%E7%AC%AC%E4%B8%80%E6%84%9F%E8%A7%89"))
+        self.assertTrue(cd._same_nickname("第一感觉", "\\u7b2c\\u4e00\\u611f\\u89c9"))
+        self.assertFalse(cd._same_nickname("第一感觉", "别的号"))
+        self.assertEqual(cd._head_uin("https://q.qlogo.cn/headimg_dl?dst_uin=295111806&spec=640"),
+                         "295111806")
+        self.assertEqual(cd._head_uin(""), "")
 
     def test_credit_callback_is_bound_to_state_and_only_saves_credit_cookies(self):
         context = Mock()
@@ -300,7 +437,8 @@ class QueryResponseTests(TestCase):
                     callback.replace("https:", "http:"), callback.replace("&code=mock", "")):
             self.assertIsNone(cd._credit_grant(context, "current", bad))
         context.cookies.assert_not_called()
-        self.assertEqual(cd._credit_grant(context, "current", callback), {"uin": "123456", "cookie": "gs_id=mock"})
+        self.assertEqual(cd._credit_grant(context, "current", callback),
+                         {"uin": "123456", "cookie": "uin=o00123456; other=private; gs_id=mock"})
         context.cookies.return_value.append({"domain": ".qq.com", "name": "p_uin", "value": "o654321"})
         self.assertIsNone(cd._credit_grant(context, "current", callback))
 

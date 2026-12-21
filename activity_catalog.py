@@ -64,3 +64,24 @@ def available_portals(now=None):
 
 def default_activities():
     return [key for key in available_activities() if key != "daoju"]
+
+
+def custom_activity_catalog(now=None, rules=None):
+    """自定义活动来自本地规则目录，按规则内的开始/截止时间判断开放期。"""
+    if rules is None:
+        from activity_rules import load_rules
+        rules = load_rules()
+    clock = now or beijing_now()
+    if clock.tzinfo is not None:
+        clock = clock.astimezone(BEIJING)
+    stamp = clock.strftime("%Y-%m-%d %H:%M:%S")
+    return {key: (rule["name"], rule["end"], rule["url"]) for key, rule in rules.items()
+            if (not rule["start"] or rule["start"] <= stamp)
+            and (not rule["end"] or stamp <= rule["end"])}
+
+
+def available_all_activities(now=None):
+    """内置活动与当前可用的自定义活动合集。"""
+    result = dict(available_activities(now))
+    result.update(custom_activity_catalog(now))
+    return result

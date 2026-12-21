@@ -101,15 +101,17 @@ def _window_state(page, state):
 
 
 def show_credit_page(page):
+    """无界面浏览器无需前置窗口；保留接口兼容旧调用。"""
     try:
         _window_state(page, "normal")
-    finally:
         page.bring_to_front()
+    except Exception:
+        pass
 
 
 @contextmanager
 def scan(on_qr, cancelled, *, timeout=180):
-    """扫码完成后保留独立浏览器，供同一用户在腾讯官方页面确认信用分授权。"""
+    """扫码完成后保留无界面浏览器，供同一上下文确认信用分授权。"""
     try:
         from playwright.sync_api import sync_playwright
     except ImportError as error:
@@ -117,16 +119,14 @@ def scan(on_qr, cancelled, *, timeout=180):
 
     with sync_playwright() as p:
         try:
-            browser = p.chromium.launch(channel="chrome", headless=False, args=["--start-minimized"])
+            # 全程无界面：二维码由 on_qr 推到本程序登录窗口显示，
+            # 不再弹出 Chrome 窗口让用户切过去扫码。
+            browser = p.chromium.launch(channel="chrome", headless=True)
         except Exception as error:
             raise WebViewUnavailable(f"无法启动系统 Chrome：{error}") from error
-        # 助手页由 OAuth 参数选择扫码模式。保留 Chrome 的桌面环境，
-        # 让随后同一上下文的腾讯游戏信用授权也能使用电脑端 QQ 登录。
-        ctx = browser.new_context(no_viewport=True)
-        # Chrome 创建标签页会自动恢复窗口，提前留好信用分页面。
+        ctx = browser.new_context()
         credit_page = ctx.new_page()
         page = ctx.new_page()
-        _window_state(page, "minimized")
         ticket = {}
         lock = threading.Lock()
 
@@ -147,6 +147,7 @@ def scan(on_qr, cancelled, *, timeout=180):
             raise WebViewUnavailable(f"授权页加载失败：{error}") from error
 
         gen_seen = ""
+        last_qr = 0.0
         deadline = time.time() + timeout
         while time.time() < deadline:
             if cancelled is not None and cancelled.is_set():
@@ -166,20 +167,24 @@ def scan(on_qr, cancelled, *, timeout=180):
                 return
 
             # 刷新二维码：src 变化即代表换了一张，交给上层显示。
-            try:
-                src = page.locator("img[src*=ptqrshow]").get_attribute("src", timeout=3000)
-            except Exception:
-                src = None
-            if src and src != gen_seen:
-                gen_seen = src
-                full = src if src.startswith("http") else "https:" + src
+            # 轮询间隔和超时都压短，扫码确认后尽快跳出，不让拉二维码阻塞。
+            now = time.time()
+            if now - last_qr >= 0.8:
+                last_qr = now
                 try:
-                    png = ctx.request.get(full).body()
-                    if png.startswith(b"\x89PNG") and on_qr:
-                        on_qr(png)
+                    src = page.locator("img[src*=ptqrshow]").get_attribute("src", timeout=250)
                 except Exception:
-                    pass
-            time.sleep(1)
+                    src = None
+                if src and src != gen_seen:
+                    gen_seen = src
+                    full = src if src.startswith("http") else "https:" + src
+                    try:
+                        png = ctx.request.get(full, timeout=1500).body()
+                        if png.startswith(b"\x89PNG") and on_qr:
+                            on_qr(png)
+                    except Exception:
+                        pass
+            page.wait_for_timeout(120)
 
         browser.close()
         raise WebViewUnavailable("扫码超时，回退两次扫码")

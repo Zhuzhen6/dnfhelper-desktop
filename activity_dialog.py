@@ -1,11 +1,15 @@
 """仅通过扫码授权的账户活动选择。Created by 朱圳。"""
 import tkinter as tk
 import webbrowser
-from tkinter import messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
 
-from activity_catalog import ACTIVITIES, WEB_ACTIVITIES, available_activities, available_portals, beijing_now
+import activity_rules
+from activity_catalog import (ACTIVITIES, WEB_ACTIVITIES, available_activities,
+                              available_all_activities, available_portals, beijing_now)
 from activity_login import website_status
 from activity_config import load_config, save_config, save_daoju_authorization, save_web_authorization
+from activity_rule_dialog import show_rule_editor
+from activity_sniffer import show_sniffer_dialog
 from desktop_storage import read_json
 from desktop_theme import COLORS, create_checkbox_images
 
@@ -174,6 +178,123 @@ def show_activity_dialog(parent, directory, name, on_change=None):
             copy_button = ttk.Button(row, text="复制分享链接", command=copy_wegame)
             copy_button.pack(side="right", padx=6)
     update_select_all()
+
+    # 自定义活动：采集官方页面请求生成，或直接导入规则 JSON。
+    ttk.Separator(panel).pack(fill="x", pady=12)
+    custom_bar = ttk.Frame(panel, style="Surface.TFrame")
+    custom_bar.pack(fill="x", pady=(0, 6))
+    ttk.Label(custom_bar, text="自定义活动（采集 / 导入）", style="Section.TLabel").pack(side="left")
+    custom_list = ttk.Frame(panel, style="Surface.TFrame")
+    custom_list.pack(fill="x")
+
+    def custom_changed(rule=None):
+        render_custom_rules()
+        if rule and rule.get("id") in variables:
+            variables[rule["id"]].set(True)
+        update_select_all()
+
+    def edit_rule(rule):
+        show_rule_editor(window, rule, on_saved=custom_changed, title="编辑活动规则")
+
+    def export_rule(rule):
+        path = filedialog.asksaveasfilename(parent=window, title="导出活动规则",
+                                            defaultextension=".json",
+                                            initialfile=f"{rule['name']}.json",
+                                            filetypes=[("活动规则", "*.json")])
+        if not path:
+            return
+        try:
+            activity_rules.export_rule_file(rule, path)
+        except (OSError, ValueError) as error:
+            messagebox.showerror("导出失败", str(error), parent=window)
+            return
+        messagebox.showinfo("已导出", f"规则已保存到：\n{path}", parent=window)
+
+    def remove_rule(rule_id, rule_name):
+        if not messagebox.askyesno("删除规则", f"删除自定义活动「{rule_name}」？", parent=window):
+            return
+        try:
+            activity_rules.delete_rule(rule_id)
+            saved = load_config(directory)
+            if rule_id in saved["enabled"]:
+                save_config(directory, {**saved,
+                                        "enabled": [key for key in saved["enabled"] if key != rule_id]})
+                config["enabled"] = [key for key in config["enabled"] if key != rule_id]
+        except (OSError, ValueError) as error:
+            messagebox.showerror("删除失败", str(error), parent=window)
+            return
+        render_custom_rules()
+        update_select_all()
+        if on_change:
+            on_change()
+
+    def import_rule_file():
+        path = filedialog.askopenfilename(parent=window, title="导入活动规则",
+                                          filetypes=[("活动规则", "*.json"), ("所有文件", "*.*")])
+        if not path:
+            return
+        try:
+            rule = activity_rules.import_rule_file(path)
+        except (OSError, ValueError) as error:
+            messagebox.showerror("导入失败", str(error), parent=window)
+            return
+        render_custom_rules()
+        if rule["id"] in variables:
+            variables[rule["id"]].set(True)
+            update_select_all()
+            messagebox.showinfo("导入成功",
+                                f"已导入规则「{rule['name']}」并勾选，点击“保存活动配置”后生效。",
+                                parent=window)
+        else:
+            messagebox.showinfo("导入成功",
+                                f"规则「{rule['name']}」已保存，但当前不在开放期，可点击“编辑”调整时间。",
+                                parent=window)
+
+    def open_sniffer():
+        show_sniffer_dialog(window, default_url="", cookie=config.get("web_cookie", ""),
+                            on_saved=custom_changed)
+
+    ttk.Button(custom_bar, text="采集活动", command=open_sniffer).pack(side="right")
+    ttk.Button(custom_bar, text="导入规则", command=import_rule_file).pack(side="right", padx=8)
+
+    def render_custom_rules():
+        for child in custom_list.winfo_children():
+            child.destroy()
+        for key in [name for name in variables if name.startswith("custom_")]:
+            del variables[key]
+        try:
+            stored = activity_rules.load_rules()
+        except OSError:
+            stored = {}
+        if not stored:
+            ttk.Label(custom_list, text="暂无自定义活动。可用“采集活动”捕获官方页面请求，或导入规则 JSON。",
+                      style="Hint.TLabel").pack(anchor="w", pady=(2, 4))
+        current = available_all_activities()
+        for rule_id, rule in stored.items():
+            row = ttk.Frame(custom_list, style="Surface.TFrame")
+            row.pack(fill="x", pady=3)
+            ttk.Button(row, text="官方页面",
+                       command=lambda url=rule["url"]: webbrowser.open(url)).pack(side="right")
+            ttk.Button(row, text="删除",
+                       command=lambda rid=rule_id, title=rule["name"]: remove_rule(rid, title)).pack(
+                side="right", padx=(0, 6))
+            ttk.Button(row, text="导出", command=lambda item=rule: export_rule(item)).pack(
+                side="right", padx=6)
+            ttk.Button(row, text="编辑", command=lambda item=rule: edit_rule(item)).pack(side="right")
+            end = rule["end"]
+            ttk.Label(row, text=f"至 {end[:10]}" if end else "长期",
+                      style="Hint.TLabel").pack(side="right", padx=10)
+            if rule_id in current:
+                variables[rule_id] = tk.BooleanVar(value=rule_id in config["enabled"])
+                checkbox(row, rule["name"], variables[rule_id])
+                variables[rule_id].trace_add("write", lambda *args: update_select_all())
+            else:
+                now_text = beijing_now().strftime("%Y-%m-%d %H:%M:%S")
+                state = "已截止" if rule["end"] and rule["end"] < now_text else "未开始"
+                ttk.Label(row, text=f"{rule['name']}（{state}）", style="Hint.TLabel").pack(side="left")
+        update_select_all()
+
+    render_custom_rules()
     ttk.Separator(panel).pack(fill="x", pady=12)
     lottery = tk.BooleanVar(value=config["lottery"])
     if variables.keys() & {"wegame26", "festival26"}:

@@ -1,6 +1,7 @@
 """根据已选活动展示计划任务和最近执行结果。Created by 朱圳。"""
-from activity_catalog import available_activities
+from activity_catalog import available_all_activities
 from activity_benefits import STEPS
+from activity_rules import load_rules
 
 
 PLANNED_TASKS = {
@@ -14,10 +15,20 @@ PLANNED_TASKS = {
 }
 
 
+def planned_tasks(key, rules=None):
+    if key in PLANNED_TASKS:
+        return PLANNED_TASKS[key]
+    rule = (rules if rules is not None else load_rules()).get(key)
+    if not rule:
+        return ()
+    return tuple(step["name"] for step in rule["steps"] if step.get("enabled", True))
+
+
 def activity_task_rows(config, result):
     """执行结果仅表示最近一次尝试，不推断游戏内完成状态。"""
     rows = []
-    for key, (title, _, _) in available_activities().items():
+    rules = load_rules()
+    for key, (title, _, _) in available_all_activities().items():
         if key not in config["enabled"]:
             continue
         rows.append((title, "—", "活动", "—", "—"))
@@ -31,7 +42,7 @@ def activity_task_rows(config, result):
             for action in previous:
                 rows.append((action["action"], "—", action["result"], "—", "—"))
         else:
-            for label in PLANNED_TASKS[key]:
+            for label in planned_tasks(key, rules):
                 rows.append((label, "—", "待查询", "—", "—"))
         if config["lottery"] and key in ("wegame26", "festival26") and not previous:
             rows.append(("使用免费抽奖次数", "—", "待查询", "—", "—"))

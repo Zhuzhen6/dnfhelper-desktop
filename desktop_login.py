@@ -98,18 +98,27 @@ def assistant_login(directory, show, closed):
 
 def _confirm_credit(target, uin, page, show, closed):
     from credit_diamond import CreditLoginError, credit_login, saved_credit_cookie, save_credit_grant
-    from webview_dual import show_credit_page
 
     if saved_credit_cookie(target, uin):
         return "信用分将使用此 QQ 的已有授权查询。"
 
+    message = "请用手机 QQ 再扫一次，完成腾讯游戏信用授权；可点「跳过信用分」。"
+
     def confirm(current):
-        show("确认信用分授权", "请在 Chrome 中用同一 QQ 确认。关闭浏览器窗口可跳过信用分。", credit=True)
-        show_credit_page(current)
+        # 二维码由 on_qr 推到本窗口显示，无需把用户切到另一个浏览器窗口。
+        show("确认信用分授权", message, credit=True)
+
+    def on_qr(png):
+        show("确认信用分授权", message, png, credit=True)
 
     try:
         show("正在检查信用分授权", "助手和官网已登录，正在检查腾讯游戏信用。", credit=True)
-        grant = credit_login(page.context, closed, page=page, on_confirm=confirm)
+        try:
+            nickname = str(read_json(target / "session.json").get("nickname") or "")
+        except (OSError, ValueError):
+            nickname = ""
+        grant = credit_login(page.context, closed, page=page, on_confirm=confirm, on_qr=on_qr,
+                              expected_uin=uin, expected_nickname=nickname)
     except CreditLoginError as error:
         return str(error)
     except Exception as error:
