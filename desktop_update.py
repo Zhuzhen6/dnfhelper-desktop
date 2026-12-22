@@ -7,9 +7,11 @@ from pathlib import Path
 
 import requests
 
-VERSION = "0.4.8"
+VERSION = "0.4.9"
 REPOSITORY = "Zhuzhen6/dnfhelper-desktop"
 RELEASES_URL = f"https://github.com/{REPOSITORY}/releases"
+DOWNLOAD_PROXY = "https://gh-proxy.com/"
+PROXY_LABEL = "加速下载"
 SOURCE_FILE = Path(__file__).with_name("update_sources.json")
 
 
@@ -22,11 +24,13 @@ def gitee_repository():
 
 
 def gitee_release(repository):
-    with requests.get(f"https://gitee.com/{repository}/raw/master/update.json", timeout=(8, 12)) as response:
+    with requests.get(f"https://gitee.com/{repository}/raw/master/update.json", timeout=(4, 6)) as response:
         response.raise_for_status()
         if len(response.content) > 128 * 1024:
             raise ValueError("版本信息过大")
         metadata = response.json()
+    if not isinstance(metadata, dict):
+        raise ValueError("Gitee 版本信息无效")
     version_tuple(metadata.get("version"))
     release = {"tag_name": metadata["version"], "body": metadata.get("notes", ""),
                "source": "gitee", "assets": [{"name": "DNFHelperDesktop.exe",
@@ -49,25 +53,60 @@ def latest_release():
             return gitee_release(repository)
         except (requests.RequestException, ValueError, KeyError, TypeError):
             pass
-    return github_release()
+    try:
+        return github_release()
+    except (requests.RequestException, ValueError):
+        # GitHub 匿名 API 限流时，latest 仍会重定向到最新正式版。
+        with requests.head(f"{RELEASES_URL}/latest", allow_redirects=False, timeout=(5, 10)) as response:
+            response.raise_for_status()
+            location = response.headers.get("Location", "")
+            if not response.is_redirect or not location.startswith(f"{RELEASES_URL}/tag/"):
+                raise ValueError("无法确认最新正式版本")
+            tag = location.removeprefix(f"{RELEASES_URL}/tag/")
+            version_tuple(tag)
+            return {"tag_name": tag, "source": "github-page",
+                    "body": "可点击「查看发布页」查看本次更新内容。"}
 
 
 def github_release():
-    with requests.get(f"https://api.github.com/repos/{REPOSITORY}/releases/latest", timeout=25,
+    with requests.get(f"https://api.github.com/repos/{REPOSITORY}/releases/latest", timeout=(5, 10),
                       headers={"Accept": "application/vnd.github+json"}) as response:
         response.raise_for_status()
         release = response.json()
-    if release.get("draft") or release.get("prerelease"):
+    if not isinstance(release, dict) or release.get("draft") or release.get("prerelease"):
         raise ValueError("未找到正式版本")
     version_tuple(release.get("tag_name"))
     return release
 
 
+def github_download_url(tag):
+    version_tuple(tag)
+    return f"{RELEASES_URL}/download/{tag}/DNFHelperDesktop.exe"
+
+
+def page_asset(tag):
+    """仅在确认下载后查询该版本的官方校验文件和附件大小。"""
+    url = github_download_url(tag)
+    with requests.get(f"{RELEASES_URL}/download/{tag}/SHA256SUMS.txt", timeout=(8, 15)) as response:
+        response.raise_for_status()
+        hashes = re.findall(rb"^([0-9a-fA-F]{64})[ \t]+\*?DNFHelperDesktop\.exe\r?$", response.content, re.M)
+        if len(hashes) != 1:
+            raise ValueError("未找到唯一的官方 SHA256 校验值，请到发布页核实")
+    with requests.head(url, allow_redirects=True, timeout=(8, 15)) as response:
+        response.raise_for_status()
+        size = int(response.headers.get("Content-Length", "0"))
+    return {"name": "DNFHelperDesktop.exe", "browser_download_url": url,
+            "size": size, "digest": "sha256:" + hashes[0].decode("ascii").lower()}
+
+
 def release_asset(release):
-    asset = next((asset for asset in release.get("assets", []) if asset.get("name") == "DNFHelperDesktop.exe"), None)
+    assets = release.get("assets")
+    if not isinstance(assets, list):
+        raise ValueError("版本附件信息无效")
+    asset = next((a for a in assets if isinstance(a, dict) and a.get("name") == "DNFHelperDesktop.exe"), None)
     if not asset:
         raise ValueError("该版本尚未提供 Windows exe")
-    expected_url = f"https://github.com/{REPOSITORY}/releases/download/{release['tag_name']}/DNFHelperDesktop.exe"
+    expected_url = github_download_url(release["tag_name"])
     if release.get("source") == "gitee":
         repository = gitee_repository()
         url = urlparse(str(asset.get("browser_download_url", "")))
@@ -86,38 +125,68 @@ def release_asset(release):
     return asset
 
 
-def download_release(release, directory):
-    try:
-        return download_asset(release, directory)
-    except (requests.RequestException, ValueError, OSError):
-        if release.get("source") != "gitee":
-            raise
-        fallback = github_release()
-        original = release_asset(release)
-        alternative = release_asset(fallback)
-        if (version_tuple(fallback["tag_name"]) != version_tuple(release["tag_name"])
-                or alternative["digest"] != original["digest"] or alternative["size"] != original["size"]):
-            raise ValueError("Gitee 下载失败，GitHub 未提供相同版本与校验值的附件，请稍后重试")
-        return download_asset(fallback, directory)
-
-
-def download_asset(release, directory):
+def download_release(release, directory, *, report=None, cancelled=None, skip_proxy=None):
+    if cancelled and cancelled.is_set():
+        return None
+    if release.get("source") == "github-page":
+        release = {**release, "assets": [page_asset(release["tag_name"])]}
     asset = release_asset(release)
+    official = github_download_url(release["tag_name"])
+    # 加速站只能提供文件内容，不参与版本选择、下载地址或校验值的生成。
+    sources = [(PROXY_LABEL, DOWNLOAD_PROXY + official)]
+    if release.get("source") == "gitee":
+        sources.append(("Gitee 直连", asset["browser_download_url"]))
+    sources.append(("GitHub 直连", official))
+    for label, url in sources:
+        if cancelled and cancelled.is_set():
+            return None
+
+        def stopped():
+            return ((cancelled and cancelled.is_set()) or
+                    (label == PROXY_LABEL and skip_proxy and skip_proxy.is_set()))
+
+        def progress(percent):
+            if report:
+                report(label, percent)
+
+        if stopped():
+            continue
+        progress(0)
+        try:
+            path = download_asset(asset, directory, url, progress, stopped)
+            if path:
+                return path
+        except (requests.RequestException, ValueError):
+            if url == official:
+                raise
+
+
+def download_asset(asset, directory, url, progress, stopped):
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / "DNFHelperDesktop.new.exe"
     digest = hashlib.sha256()
     size = 0
+    percent = 0
     try:
-        with requests.get(asset["browser_download_url"], stream=True, timeout=(15, 45)) as response:
+        with requests.get(url, stream=True, timeout=(8, 25)) as response:
             response.raise_for_status()
             with path.open("wb") as stream:
-                for chunk in response.iter_content(256 * 1024):
+                for chunk in response.iter_content(64 * 1024):
+                    if stopped():
+                        break
                     size += len(chunk)
                     if size > asset["size"]:
                         raise ValueError("下载大小超出声明值")
                     digest.update(chunk)
                     stream.write(chunk)
+                    current = size * 100 // asset["size"]
+                    if current != percent:
+                        percent = current
+                        progress(percent)
+        if stopped():
+            path.unlink(missing_ok=True)
+            return None
         if size != asset["size"] or digest.hexdigest() != asset["digest"][7:]:
             raise ValueError("下载不完整或 SHA256 校验失败，请重试")
         with path.open("rb") as stream:

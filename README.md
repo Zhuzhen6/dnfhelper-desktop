@@ -31,6 +31,7 @@ DNF 助手 App「编年有礼」活动接口自动化。
 “活动配置”内提供活动采集器与规则 JSON 导入 / 导出：可打开官方活动页捕获领奖请求生成自定义活动规则，无需改代码发版；规则不含任何账号凭证。
 详见 [活动配置指南](ACTIVITY_GUIDE.md) 与 [来源署名](THIRD_PARTY_NOTICES.md)。
 在 Windows 安装 Python 3.12 x64 后双击 `build_windows.bat`，输出 `dist/DNFHelperDesktop.exe`。
+每次启动在后台检查一次更新，发现新版可选择“稍后再说”。打包版确认更新后优先加速下载，也可切换直连。
 具体使用、数据保护和定时规则见 [桌面版说明](DESKTOP.md)。
 
 > ## ⚠️ 说明

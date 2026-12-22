@@ -857,8 +857,10 @@ def launch():
             import fcntl
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         accounts = load_accounts(directory / "accounts.json")
-        DesktopApp(root, directory, accounts)
+        from desktop_update_dialog import check_on_startup
+        app = DesktopApp(root, directory, accounts)
         root.deiconify()
+        check_on_startup(app)
         root.mainloop()
         return 0
     except (OSError, ValueError, KeyError, TypeError) as error:

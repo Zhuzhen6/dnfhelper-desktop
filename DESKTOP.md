@@ -36,9 +36,15 @@ Created by 朱圳。
 
 ## 检查更新
 
-国内源：在 `update_sources.json` 填写公开 Gitee 仓库 `所有者/仓库名`，程序优先读取该仓库 `master` 分支根目录的 `update.json`。配置留空时继续使用 GitHub。使用 `python generate_update_manifest.py 实际exe路径 已验证的Gitee附件直链 --notes 更新说明文件 --output update.json` 生成版本号、说明、大小与 SHA256 后上传。Gitee 查询失败回退 GitHub；Gitee 下载失败仅在 GitHub 同一版本的附件大小和 SHA256 完全相同时回退下载。没有实际仓库和匿名附件验证前，不视为国内更新源已开通。
+每次启动后，程序在后台检查一次正式版。发现新版会弹出更新窗口，点击“稍后再说”、按 Esc 或关闭窗口即可继续使用，下次启动再检查。已是最新版或网络异常时不会自动弹窗。也可以点击底部“检查更新”查看结果或重试。
 
-底部显示当前版本，“检查更新”读取本项目 GitHub Releases 的最新正式版本和说明。Windows 打包版可确认下载并更新：先校验文件大小与 GitHub 提供的 SHA256，再退出、替换 exe 并重启；账户与活动配置保存在独立目录，不随 exe 替换。任务执行或排队时不安装更新，下载期间暂停新任务。更新目录需要可写；安装失败保留旧版本，可从 Releases 手动下载。源码预览环境只提供版本检查和打开下载页。国内网络对 GitHub API 和附件下载的连接情况不同，检查成功不代表一定能下载，失败时可重试或手动下载。
+Windows 打包版点击“下载并更新”并确认后，优先通过第三方加速站 `gh-proxy.com` 下载公开的 EXE，失败时自动尝试直连。若加速站速度较慢，可点击“切换直连”从头下载。版本号、文件大小和 SHA256 来自项目发布源。程序会校验下载文件，校验通过后才退出、替换 EXE 并重启。账户与活动配置保存在独立目录。源码运行时仅提供版本检查和打开下载页。
+
+任务执行或排队时不能安装更新。下载期间暂停新任务，可点击“取消下载”或关闭更新窗口。开始安装后请等待程序重启。安装目录需要可写，安装失败时可从 [Releases](https://github.com/Zhuzhen6/dnfhelper-desktop/releases) 手动下载。
+
+程序优先读取 `update_sources.json` 配置的 Gitee 仓库中 `master` 分支的 `update.json`。未配置或查询失败时改查 GitHub Releases。若 GitHub API 限流，则通过项目最新发布页确认版本，下载时从该版本的 `SHA256SUMS.txt` 和官方附件获取校验值与大小。加速下载失败时，如有 Gitee 附件先尝试该附件，最后尝试 GitHub 直连。所有线路都必须匹配同一版本的大小和 SHA256。
+
+维护 Gitee 更新源时，将公开仓库名按 `所有者/仓库名` 填入 `gitee_repository`。使用 `python generate_update_manifest.py 实际exe路径 已验证的Gitee附件直链 --notes 更新说明文件 --output update.json` 生成清单，上传至该仓库根目录并验证匿名访问。
 
 版本号由 `desktop_update.py` 的 `VERSION` 统一维护，每次正式发布前需同步递增；只有高于本地版本的正式 Release 才提示更新。缺少 SHA256 的附件不允许直接更新。当前校验用于确认附件完整性，不能替代发布者代码签名。
 
