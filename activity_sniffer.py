@@ -7,21 +7,12 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 import activity_rules as rules
-from activity_http import parse_cookie
+from activity_catalog import unexpired_rules
 from activity_rule_dialog import show_rule_editor
 from desktop_theme import COLORS
 
 
-def seed_cookies(cookie):
-    """把当前账户的官网 Cookie 注入采集浏览器，减少重复登录。"""
-    if not cookie:
-        return []
-    values = parse_cookie(cookie)
-    return [{"name": name, "value": value, "domain": ".qq.com", "path": "/"}
-            for name, value in values.items() if name and value]
-
-
-def _worker(url, cookie, messages, stop_event):
+def _worker(url, messages, stop_event):
     try:
         from playwright.sync_api import sync_playwright
     except Exception:
@@ -35,12 +26,6 @@ def _worker(url, cookie, messages, stop_event):
             except Exception:
                 browser = playwright.chromium.launch(channel="msedge", headless=False)
             context = browser.new_context(locale="zh-CN")
-            try:
-                cookies = seed_cookies(cookie)
-                if cookies:
-                    context.add_cookies(cookies)
-            except Exception:
-                pass
             seen = set()
 
             def remember(record):
@@ -93,7 +78,7 @@ def _worker(url, cookie, messages, stop_event):
         messages.put(("done",))
 
 
-def show_sniffer_dialog(parent, default_url="", cookie="", default_name="", on_saved=None):
+def show_sniffer_dialog(parent, default_url="", default_name="", on_saved=None):
     window = tk.Toplevel(parent)
     window.withdraw()
     window.title("活动采集器")
@@ -119,8 +104,8 @@ def show_sniffer_dialog(parent, default_url="", cookie="", default_name="", on_s
     url_var = tk.StringVar(value=default_url)
     name_var = tk.StringVar(value=default_name)
     end_var = tk.StringVar(value="")
-    existing_rules = rules.load_rules()
-    target_labels = {"__new__": "新建活动"}
+    existing_rules = unexpired_rules(rules.load_rules())
+    target_labels = {"新建活动": "__new__"}
     for rule_id, rule in existing_rules.items():
         target_labels[f"{rule['name']}（{rule_id}）"] = rule_id
     target_var = tk.StringVar(value="新建活动")
@@ -201,7 +186,7 @@ def show_sniffer_dialog(parent, default_url="", cookie="", default_name="", on_s
         set_running(True)
         status_var.set("正在启动采集浏览器…")
         worker["thread"] = threading.Thread(
-            target=_worker, args=(url, cookie, messages, stop_event), daemon=True)
+            target=_worker, args=(url, messages, stop_event), daemon=True)
         worker["thread"].start()
 
     def stop():

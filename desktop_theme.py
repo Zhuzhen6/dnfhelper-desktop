@@ -116,32 +116,32 @@ def style_log(widget):
 
 
 def fit_table_columns(tree):
-    """隐藏滚动条后按比例分配宽度，保证右侧列仍在窗口内。"""
+    """给标题和常见值留足宽度，窗口过窄时改用横向滚动。"""
     columns = tuple(tree["columns"])
-    widths = [tree.column(column, "width") for column in columns]
-    previous_width = None
-    # 保证日期与授权提示在最小窗口下也能完整显示。
-    font = tkfont.Font(root=tree, font=ttk.Style(tree).lookup("Treeview", "font"))
-    fixed = {"credit": font.measure("信用分") + 26, "diamond": font.measure("2026-12-31") + 16}
+    style = ttk.Style(tree)
+    style.configure("Account.Treeview.Heading", padding=(4, 10))
+    tree.configure(style="Account.Treeview")
+    font = tkfont.Font(root=tree, font=style.lookup("Treeview", "font"))
+    samples = {"qq": "1234567890", "role": "四字角色", "experience": "10000", "partner": "未配对",
+               "completion": "12/12", "schedule": "未启用", "status": "21:30 任务完成",
+               "diamond": "2026-12-31", "credit": "去授权", "name": "主账号"}
+    extra = {"name": 2, "qq": 1, "role": 3, "status": 4}
+    widths = {key: max(font.measure(tree.heading(key, "text")), font.measure(samples.get(key, ""))) + 14
+              for key in columns}
+    total = sum(widths.values()) + tree.column("#0", "width") + 2
+    scroll = ttk.Scrollbar(tree.master, orient="horizontal", command=tree.xview)
+    tree.configure(xscrollcommand=scroll.set)
 
     def resize(event):
-        nonlocal previous_width
-        if event.width == previous_width:
-            return
-        previous_width = event.width
-        tree_width = tree.column("#0", "width") if "tree" in str(tree["show"]) else 0
-        available = max(1, event.width - tree_width - 2)
-        flexible = [(column, w) for column, w in zip(columns, widths) if column not in fixed]
-        for column, width in fixed.items():
-            if column in columns:
-                tree.column(column, width=width, minwidth=width, stretch=False)
-                available -= width
-        total = sum(width for _, width in flexible)
-        for column, width in flexible:
-            target = max(1, round(available * width / total))
-            tree.column(column, width=target, minwidth=1, stretch=False)
-            available -= target
-            total -= width
+        remaining = max(0, event.width - total)
+        for key, width in widths.items():
+            size = width + remaining * extra.get(key, 0) // sum(extra.values())
+            tree.column(key, width=size, minwidth=width, stretch=False)
+        if event.width < total:
+            scroll.pack(side="bottom", fill="x", before=tree)
+        else:
+            scroll.pack_forget()
+            tree.xview_moveto(0)
 
     tree.bind("<Configure>", resize, add="+")
 

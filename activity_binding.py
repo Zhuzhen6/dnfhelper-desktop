@@ -57,6 +57,8 @@ def role_response(text):
 
 def default_role(http, session, cookie):
     """只查询助手主角色所在区服，区服号使用 serverId，角色号使用 originalRoleId。"""
+    if session.get("roleConfirmed") is False:
+        raise ActivityError("助手主角色不明确，请右键账户选择“角色管理”并确认首选角色")
     area = str(session.get("sPartition", ""))
     identifier = str(session.get("sRoleId", ""))
     if not all(re.fullmatch(r"[1-9]\d*", value) for value in (area, identifier)):
@@ -87,6 +89,8 @@ def default_role(http, session, cookie):
             matches.append(unquote(parts[1]))
     if len(matches) != 1 or not matches[0]:
         raise ActivityError("该大区未匹配到助手角色，已跳过自动绑定")
+    if session.get("roleName") and session["roleName"] != matches[0]:
+        raise ActivityError("官网角色名与助手不一致，请更新助手登录")
     if not data.get("checkparam") or not data.get("md5str"):
         raise ActivityError("官网角色校验未完成，请稍后重试")
     return {"sArea": area, "sPartition": area, "sRoleId": identifier,

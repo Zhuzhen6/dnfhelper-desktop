@@ -1,28 +1,31 @@
-"""仅通过扫码授权的账户活动选择。Created by 朱圳。"""
+"""所有账户共用的活动勾选和自动化开关。"""
 import tkinter as tk
 import webbrowser
 from tkinter import filedialog, messagebox, ttk
 
 import activity_rules
-from activity_catalog import (ACTIVITIES, WEB_ACTIVITIES, available_activities,
-                              available_all_activities, available_portals, beijing_now)
-from activity_login import website_status
-from activity_config import load_config, save_config, save_daoju_authorization, save_web_authorization
+from activity_catalog import available_activities, available_portals, custom_activity_catalog, unexpired_rules
+from activity_config import initial_selection, load_shared_config, save_shared_config
 from activity_rule_dialog import show_rule_editor
 from activity_sniffer import show_sniffer_dialog
-from desktop_storage import read_json
 from desktop_theme import COLORS, create_checkbox_images
 
 
-def show_activity_dialog(parent, directory, name, on_change=None):
+def deadline(end):
+    if not end:
+        return "长期"
+    return "至 " + (end[:10] if end.endswith("23:59:59") else end[:16])
+
+
+def show_activity_dialog(parent, root, accounts, on_save=None, on_change=None):
     try:
-        config = load_config(directory)
+        config = initial_selection(root, accounts)
     except (ValueError, OSError) as error:
         messagebox.showerror("读取失败", str(error), parent=parent)
         return
     window = tk.Toplevel(parent)
     window.withdraw()
-    window.title(f"活动配置 · {name}")
+    window.title("活动配置 · 全部账户")
     window.geometry(f"820x{min(900, max(600, window.winfo_screenheight() - 100))}")
     window.minsize(760, 600)
     window.configure(background=COLORS["background"])
@@ -30,11 +33,15 @@ def show_activity_dialog(parent, directory, name, on_change=None):
     heading = ttk.Frame(window, padding=(24, 20, 24, 0))
     heading.pack(fill="x")
     ttk.Label(heading, text="活动配置", style="Title.TLabel").pack(side="left")
-    ttk.Label(heading, text=name, style="Badge.TLabel").pack(side="right", pady=8)
-    ttk.Label(window, text="手动领奖和每日定时共用勾选项。道聚城和免费抽奖默认关闭。",
+    scope = f"当前 {len(accounts)} 个账户" if accounts else "全部账户"
+    ttk.Label(heading, text=scope, style="Badge.TLabel").pack(side="right", pady=8)
+    ttk.Label(window, text="现有和新增账户共用这份清单。保存后，下次执行、定时和补领都会使用新配置。\n"
+                           "单独授权、指定搭档或设置兑换计划，请右键账户选择“授权与奖励”。",
               style="Muted.TLabel").pack(anchor="w", padx=24, pady=(8, 16))
     footer = ttk.Frame(window, padding=(24, 12, 24, 16))
     footer.pack(side="bottom", fill="x")
+    count = tk.StringVar(window)
+    ttk.Label(footer, textvariable=count, style="Muted.TLabel").pack(side="left")
     content = ttk.Frame(window)
     content.pack(fill="both", expand=True, padx=16)
     canvas = tk.Canvas(content, background=COLORS["background"], highlightthickness=0,
@@ -62,56 +69,7 @@ def show_activity_dialog(parent, directory, name, on_change=None):
     window.bind("<MouseWheel>", scroll_content)
     window.bind("<Button-4>", scroll_content)
     window.bind("<Button-5>", scroll_content)
-    def authorization_text():
-        if not config["web_cookie"]:
-            return "○ 未授权 · 官网类活动需扫码授权"
-        try:
-            result = read_json(directory / "result.json")
-        except (OSError, ValueError):
-            result = {}
-        state = website_status(config, result)
-        updated = config["web_authorized_at"]
-        return f"官网授权{state}" + (f" · {updated}" if updated else "")
 
-    authorization_status = tk.StringVar(value=authorization_text())
-    authorization = ttk.Frame(panel, style="Surface.TFrame")
-    authorization.pack(fill="x", pady=(0, 14))
-    authorization_label = ttk.Label(authorization, textvariable=authorization_status, style="Hint.TLabel",
-                                    foreground=COLORS["muted"])
-    authorization_label.pack(side="left")
-
-    def authorize_web(daoju=False):
-        try:
-            session = read_json(directory / "session.json")
-        except (ValueError, OSError):
-            session = {}
-        if not session.get("uin"):
-            messagebox.showinfo("请先登录", "请先为该账户扫码登录助手。", parent=window)
-            return
-        from activity_web_login import show_web_login
-
-        def received(cookie):
-            if daoju:
-                save_daoju_authorization(directory, cookie)
-                config.update(load_config(directory))
-                variables["daoju"].set(True)
-                daoju_button.configure(text="已授权 · 更新")
-                return
-            target, target_name = save_web_authorization(directory, cookie)
-            if target == directory:
-                config.update(load_config(target))
-                for key, variable in variables.items():
-                    if key in WEB_ACTIVITIES and key in config["enabled"]:
-                        variable.set(True)
-            authorization_status.set(authorization_text())
-            if on_change:
-                on_change()
-            window.after(100, lambda: messagebox.showinfo(
-                "扫码授权成功", f"已更新「{target_name}」的网页登录授权，已自动保存。", parent=window))
-
-        show_web_login(window, received, account_name=name if daoju else None)
-
-    ttk.Button(authorization, text="扫码授权", command=authorize_web).pack(side="right")
     window.checkbox_images = create_checkbox_images(window)
     variables = {}
     style = ttk.Style(window)
@@ -129,16 +87,33 @@ def show_activity_dialog(parent, directory, name, on_change=None):
     selection_bar.pack(fill="x", pady=(0, 8))
     ttk.Label(selection_bar, text="自动领奖", style="Section.TLabel").pack(side="left")
 
-    copy_button = None
+    lottery = tk.BooleanVar(value=config["lottery"])
+    auto_team = tk.BooleanVar(value=config["xinyue_auto_team"])
+    auto_pair = tk.BooleanVar(value=config["chronicle_auto_pair"])
+    activities = available_activities()
+    options = {
+        "chronicle": (auto_pair, "每月自动配对编年史搭档", "匹配本机账号，保留已有搭档"),
+        "festival26": (lottery, "使用嘉年华免费抽奖次数", "只使用活动赠送的免费次数"),
+        "xinyue": (auto_team, "荣耀镖局自动组队", "优先匹配本机账号，保留已有队伍"),
+    }
+    options = {key: item for key, item in options.items() if key in activities}
 
-    def update_select_all():
-        select_all.configure(text="取消全选" if variables and all(value.get() for value in variables.values()) else "全选")
-        if copy_button is not None:
-            copy_button.configure(state="normal" if variables["wegame26"].get() else "disabled")
+    def selected_by_default(key):
+        return key in config["enabled"] or key not in config["known"]
+
+    def choices():
+        return [*variables.values(), *(var for var, _, _ in options.values())]
+
+    def all_checked():
+        return all(value.get() for value in choices())
+
+    def update_select_all(*args):
+        count.set(f"已选 {sum(value.get() for value in variables.values())} / {len(variables)} 项活动")
+        select_all.configure(text="取消全选" if all_checked() else "全选")
 
     def toggle_all():
-        checked = not all(value.get() for value in variables.values())
-        for value in variables.values():
+        checked = not all_checked()
+        for value in choices():
             value.set(checked)
         update_select_all()
 
@@ -149,34 +124,30 @@ def show_activity_dialog(parent, directory, name, on_change=None):
         row = ttk.Frame(panel, style="Surface.TFrame")
         row.pack(fill="x", pady=3)
         ttk.Button(row, text="官方页面", command=lambda: webbrowser.open(url)).pack(side="right")
-        ttk.Label(row, text=f"至 {end[:10]}" if end else "长期", style="Hint.TLabel").pack(side="right", padx=10)
+        ttk.Label(row, text=deadline(end), style="Hint.TLabel").pack(side="right", padx=10)
         return row
 
-    copy_date = config["wegame_copy_date"]
+    def add_option(key):
+        value, text, hint = options[key]
+        line = ttk.Frame(panel, style="Surface.TFrame")
+        line.pack(fill="x", padx=(24, 0), pady=(0, 6))
+        control = checkbox(line, text, value)
+        ttk.Label(line, text=hint, style="Hint.TLabel").pack(side="right")
 
-    def copy_wegame():
-        nonlocal copy_date
-        try:
-            window.clipboard_clear()
-            window.clipboard_append(ACTIVITIES["wegame26"][2])
-        except tk.TclError:
-            copy_button.configure(text="复制失败，重试")
-            return
-        copy_date = beijing_now().date().isoformat()
-        copy_button.configure(text="已复制 · 请保存")
+        def refresh_option(*args):
+            control.configure(state="normal" if variables[key].get() else "disabled")
 
-    for key, (title, end, url) in available_activities().items():
+        variables[key].trace_add("write", refresh_option)
+        value.trace_add("write", update_select_all)
+        refresh_option()
+
+    for key, (title, end, url) in activities.items():
         row = activity_row(end, url)
-        variables[key] = tk.BooleanVar(value=key in config["enabled"])
+        variables[key] = tk.BooleanVar(value=selected_by_default(key))
         checkbox(row, title, variables[key])
-        variables[key].trace_add("write", lambda *args: update_select_all())
-        if key == "daoju":
-            daoju_button = ttk.Button(row, text="更新道聚城授权" if config["daoju_cookie"] else "道聚城授权",
-                                      command=lambda: authorize_web(daoju=True))
-            daoju_button.pack(side="right", padx=6)
-        if key == "wegame26":
-            copy_button = ttk.Button(row, text="复制分享链接", command=copy_wegame)
-            copy_button.pack(side="right", padx=6)
+        variables[key].trace_add("write", update_select_all)
+        if key in options:
+            add_option(key)
     update_select_all()
 
     # 自定义活动：采集官方页面请求生成，或直接导入规则 JSON。
@@ -187,14 +158,14 @@ def show_activity_dialog(parent, directory, name, on_change=None):
     custom_list = ttk.Frame(panel, style="Surface.TFrame")
     custom_list.pack(fill="x")
 
-    def custom_changed(rule=None):
-        render_custom_rules()
-        if rule and rule.get("id") in variables:
-            variables[rule["id"]].set(True)
-        update_select_all()
+    def edit_in_dialog(dialog, *args, **kwargs):
+        child = dialog(window, *args, on_saved=lambda rule: render_custom_rules(), **kwargs)
+        window.wait_window(child)
+        if window.winfo_exists():
+            window.grab_set()
 
     def edit_rule(rule):
-        show_rule_editor(window, rule, on_saved=custom_changed, title="编辑活动规则")
+        edit_in_dialog(show_rule_editor, rule, title="编辑活动规则")
 
     def export_rule(rule):
         path = filedialog.asksaveasfilename(parent=window, title="导出活动规则",
@@ -211,15 +182,17 @@ def show_activity_dialog(parent, directory, name, on_change=None):
         messagebox.showinfo("已导出", f"规则已保存到：\n{path}", parent=window)
 
     def remove_rule(rule_id, rule_name):
-        if not messagebox.askyesno("删除规则", f"删除自定义活动「{rule_name}」？", parent=window):
+        if not messagebox.askyesno("删除规则", f"从所有账户删除自定义活动「{rule_name}」？", parent=window):
             return
         try:
             activity_rules.delete_rule(rule_id)
-            saved = load_config(directory)
-            if rule_id in saved["enabled"]:
-                save_config(directory, {**saved,
-                                        "enabled": [key for key in saved["enabled"] if key != rule_id]})
-                config["enabled"] = [key for key in config["enabled"] if key != rule_id]
+            saved = load_shared_config(root)
+            if saved and rule_id in saved["known"]:
+                for field in ("enabled", "known"):
+                    saved[field] = [key for key in saved[field] if key != rule_id]
+                save_shared_config(root, saved)
+            for field in ("enabled", "known"):
+                config[field] = [key for key in config[field] if key != rule_id]
         except (OSError, ValueError) as error:
             messagebox.showerror("删除失败", str(error), parent=window)
             return
@@ -243,33 +216,32 @@ def show_activity_dialog(parent, directory, name, on_change=None):
             variables[rule["id"]].set(True)
             update_select_all()
             messagebox.showinfo("导入成功",
-                                f"已导入规则「{rule['name']}」并勾选，点击“保存活动配置”后生效。",
+                                f"已导入规则「{rule['name']}」并勾选，点击“保存并应用到全部账户”后生效。",
                                 parent=window)
+        elif not unexpired_rules({rule["id"]: rule}):
+            messagebox.showinfo("规则已过期", f"「{rule['name']}」已截止，保留规则文件，不展示或执行。", parent=window)
         else:
             messagebox.showinfo("导入成功",
                                 f"规则「{rule['name']}」已保存，但当前不在开放期，可点击“编辑”调整时间。",
                                 parent=window)
 
-    def open_sniffer():
-        show_sniffer_dialog(window, default_url="", cookie=config.get("web_cookie", ""),
-                            on_saved=custom_changed)
-
-    ttk.Button(custom_bar, text="采集活动", command=open_sniffer).pack(side="right")
+    ttk.Button(custom_bar, text="采集活动", command=lambda: edit_in_dialog(show_sniffer_dialog)).pack(side="right")
     ttk.Button(custom_bar, text="导入规则", command=import_rule_file).pack(side="right", padx=8)
 
     def render_custom_rules():
         for child in custom_list.winfo_children():
             child.destroy()
-        for key in [name for name in variables if name.startswith("custom_")]:
+        choices = {key: value.get() for key, value in variables.items() if key.startswith("custom_")}
+        for key in choices:
             del variables[key]
         try:
-            stored = activity_rules.load_rules()
+            stored = unexpired_rules(activity_rules.load_rules())
         except OSError:
             stored = {}
         if not stored:
             ttk.Label(custom_list, text="暂无自定义活动。可用“采集活动”捕获官方页面请求，或导入规则 JSON。",
                       style="Hint.TLabel").pack(anchor="w", pady=(2, 4))
-        current = available_all_activities()
+        current = custom_activity_catalog(rules=stored)
         for rule_id, rule in stored.items():
             row = ttk.Frame(custom_list, style="Surface.TFrame")
             row.pack(fill="x", pady=3)
@@ -282,29 +254,20 @@ def show_activity_dialog(parent, directory, name, on_change=None):
                 side="right", padx=6)
             ttk.Button(row, text="编辑", command=lambda item=rule: edit_rule(item)).pack(side="right")
             end = rule["end"]
-            ttk.Label(row, text=f"至 {end[:10]}" if end else "长期",
+            ttk.Label(row, text=deadline(end),
                       style="Hint.TLabel").pack(side="right", padx=10)
             if rule_id in current:
-                variables[rule_id] = tk.BooleanVar(value=rule_id in config["enabled"])
+                variables[rule_id] = tk.BooleanVar(value=choices.get(rule_id, selected_by_default(rule_id)))
                 checkbox(row, rule["name"], variables[rule_id])
-                variables[rule_id].trace_add("write", lambda *args: update_select_all())
+                variables[rule_id].trace_add("write", update_select_all)
             else:
-                now_text = beijing_now().strftime("%Y-%m-%d %H:%M:%S")
-                state = "已截止" if rule["end"] and rule["end"] < now_text else "未开始"
-                ttk.Label(row, text=f"{rule['name']}（{state}）", style="Hint.TLabel").pack(side="left")
+                ttk.Label(row, text=f"{rule['name']}（未开始）", style="Hint.TLabel").pack(side="left")
         update_select_all()
 
     render_custom_rules()
     ttk.Separator(panel).pack(fill="x", pady=12)
-    lottery = tk.BooleanVar(value=config["lottery"])
-    if variables.keys() & {"wegame26", "festival26"}:
-        row = ttk.Frame(panel, style="Surface.TFrame")
-        row.pack(fill="x", pady=2)
-        checkbox(row, "使用嘉年华免费抽奖次数", lottery)
-    ttk.Label(panel, text="未绑定的官网活动优先绑定助手角色。盛典补签和回流秘籍会自动访问指定网页。\n"
-                          "组队、浏览助手资讯和游戏任务需本人完成。",
-              style="Hint.TLabel", wraplength=710).pack(anchor="w", pady=(10, 12))
-    ttk.Separator(panel).pack(fill="x", pady=8)
+    ttk.Label(panel, text="全选不会创建消费计划。已确认的计划会在对应活动正常执行时生效。",
+              style="Hint.TLabel", wraplength=710).pack(anchor="w", pady=(0, 12))
     ttk.Label(panel, text="手动参与", style="Section.TLabel").pack(anchor="w", pady=(0, 4))
     for title, end, url in available_portals().values():
         row = activity_row(end, url)
@@ -312,22 +275,21 @@ def show_activity_dialog(parent, directory, name, on_change=None):
 
     def save():
         selected = [key for key, variable in variables.items() if variable.get()]
-        if (WEB_ACTIVITIES - {"daoju"}).intersection(selected) and not config["web_cookie"]:
-            messagebox.showinfo("需要扫码授权", "所选官网类活动需要网页登录授权，请先点击“扫码授权”。", parent=window)
-            return
         try:
-            saved = load_config(directory)
-            save_config(directory, {**saved, "enabled": selected,
-                                    "wegame_copy_date": copy_date, "lottery": lottery.get()})
-            if on_change:
-                on_change()
-            window.destroy()
+            save_shared_config(root, {"enabled": selected, "known": list(variables),
+                                      "chronicle_auto_pair": auto_pair.get(),
+                                      "xinyue_auto_team": auto_team.get(), "lottery": lottery.get()})
         except (ValueError, OSError) as error:
             messagebox.showerror("保存失败", str(error), parent=window)
+            return
+        window.destroy()
+        if on_save:
+            on_save(len(selected))
 
-    ttk.Button(footer, text="保存活动配置", style="Primary.TButton", command=save).pack(side="right")
+    ttk.Button(footer, text="保存并应用到全部账户", style="Primary.TButton", command=save).pack(side="right")
     ttk.Button(footer, text="取消", command=window.destroy).pack(side="right", padx=8)
     window.bind("<Escape>", lambda event: window.destroy())
     window.deiconify()
     window.grab_set()
     window.focus_set()
+    return window

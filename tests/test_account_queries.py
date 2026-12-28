@@ -121,6 +121,72 @@ class AccountQueriesTests(TestCase):
         self.assertTrue(flow.closed.is_set())
         self.assertFalse((self.directory / cd.CREDIT_COOKIE_FILE).exists())
 
+    def _run_dual(self, checks, *, skip=False, login_code=0):
+        from desktop_login import LoginFlow
+
+        flow = LoginFlow(self.directory)
+        write_json(self.directory / "session.json", {"uin": self.uin, "userId": "1", "token": "offline"})
+        self.events = []
+
+        @contextmanager
+        def scan(on_qr, closed):
+            yield "assistant-key", "assistant-id", Mock()
+
+        def render(stage, title, message, image, retry):
+            self.events.append((stage, title, message, flow.result))
+            if skip and title == "正在同步官网授权":
+                flow.closed.set()
+            if retry:
+                if title == "官网授权未完成" and len(self.events) < 8:
+                    flow.retry.set()
+                else:
+                    flow.closed.set()
+
+        with patch("webview_dual.scan", scan), patch("login_new_account.main", return_value=login_code) as login, \
+                patch("login_new_account.nc", Mock()), patch("sys.argv", []), \
+                patch("desktop_login.check_website", side_effect=checks) as self.verify, \
+                patch("desktop_login.sync_website") as sync, patch("desktop_login._confirm_credit") as credit, \
+                patch("desktop_login.website_login", return_value="已验证") as self.website, \
+                patch("qq_login.main", return_value=1) as self.fallback:
+            flow.run(render)
+        self.assertFalse((self.directory / "qq_oauth.json").exists())
+        login.assert_called_once()
+        sync.assert_not_called()
+        credit.assert_not_called()
+        return flow.result
+
+    def test_pending_website_only_retries_verification(self):
+        for state in ("待验证", requests.Timeout("private")):
+            with self.subTest(state=state):
+                self.assertEqual(self._run_dual([state, "已验证"]), 0)
+                self.fallback.assert_not_called()
+                self.website.assert_not_called()
+                self.assertEqual(self.verify.call_count, 2)
+                self.assertEqual(self.verify.call_args.args, (self.directory,))
+                self.assertTrue(any(stage is True and title == "官网授权未完成"
+                                    for stage, title, _, _ in self.events))
+                self.assertNotIn("private", str(self.events))
+
+    def test_missing_website_after_dual_scan_requests_only_website_qr(self):
+        self.assertEqual(self._run_dual(["已失效", "未授权"]), 0)
+        self.fallback.assert_not_called()
+        self.website.assert_called_once()
+        self.assertEqual(self.website.call_args.args[0], self.directory)
+
+    def test_skip_website_before_verification_preserves_current_assistant(self):
+        self.assertEqual(self._run_dual([], skip=True), 0)
+        self.assertIs(self.events[-1][0], True)
+        self.assertEqual(self.events[-1][-1], 0)
+        self.fallback.assert_not_called()
+        self.website.assert_not_called()
+        self.verify.assert_not_called()
+
+    def test_failed_assistant_cannot_use_old_session_as_login_success(self):
+        self.assertEqual(self._run_dual([], login_code=3), 4)
+        self.fallback.assert_called_once()
+        self.website.assert_not_called()
+        self.verify.assert_not_called()
+
     def test_current_login_wins_over_legacy_pay_grant(self):
         self.authorize()
         write_json(self.directory / "session.json",

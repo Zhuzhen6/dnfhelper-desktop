@@ -27,9 +27,11 @@
 """
 import os
 import sys
+from pathlib import Path
 
 import native_client as nc
-from desktop_storage import account_directory, read_json, write_json
+from desktop_roles import save_login_roles
+from desktop_storage import account_directory, read_json
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 OAUTH = str(account_directory() / "qq_oauth.json")
@@ -44,6 +46,12 @@ def parse_oauth() -> dict:
         if not d.get(k):
             raise SystemExit(f"qq_oauth.json 缺少 {k}，重新扫码")
     return d
+
+
+def select_role(roles):
+    """保留原有展示顺序，首次绑定仅使用唯一角色或唯一标记的主角色。"""
+    mains = [role for role in roles if str(role.get("isMainRole")).lower() in ("1", "true")]
+    return (mains or roles)[0], len(roles) == 1 or len(mains) == 1
 
 
 def main() -> int:
@@ -104,11 +112,7 @@ def main() -> int:
         "token": d["token"],
         "accessToken": oauth["access_token"],
         "appOpenid": oauth["openid"],
-        # 角色字段：任务侧不需要，领礼包必须要。下面 fill_role() 自动填。
-        "uniqueRoleId": "", "sRoleId": "", "sPartition": "",
         "gameId": "1006", "game_code": "dnf",
-        "serverName": "", "roleName": "", "roleJob": "",
-        "roleLevel": "", "areaName": "",
         "nickname": d.get("userName", ""),
         "appidTask": "1000042",
     }
@@ -118,44 +122,32 @@ def main() -> int:
     # 注意两个 ID 是**交叉对应**的，很容易填反：
     #   sRoleId      ← chatroles.originalRoleId   （活动页 URL 里叫 roleId）
     #   uniqueRoleId ← chatroles.roleId           （活动页 URL 里叫 uniqueRoleId）
-    role_note = ""
+    roles = []
     try:
         nc.use_auth(d["userId"], d["token"], d["uin"])
-        roles = nc.chat_roles()
-        if roles:
-            m = next((x for x in roles if x.get("isMainRole")), roles[0])
-            sess.update({
-                "sRoleId": str(m.get("originalRoleId", "")),
-                "uniqueRoleId": str(m.get("roleId", "")),
-                "sPartition": str(m.get("serverId", "")),
-                "serverName": m.get("serverName", ""),
-                "roleName": m.get("roleName", ""),
-                "roleJob": m.get("roleJob", ""),
-                "roleLevel": str(m.get("level", "")),
-                "areaName": m.get("areaName", ""),
-                "areaId": str(m.get("areaId", "")),
-            })
-            role_note = (f"{m.get('roleName')} {m.get('serverName')} "
-                         f"Lv.{m.get('level')}（共 {len(roles)} 个角色）")
-        else:
-            role_note = "未找到角色，礼包会报 2009"
-    except Exception as ex:  # noqa: BLE001
-        role_note = f"取角色失败：{ex}（礼包会报 2009）"
+        result = nc.chat_roles()
+        if isinstance(result, list):
+            roles = result
+    except Exception:
+        print("本次未能查询角色，请重新扫码后再领取角色礼包。")
 
     print("\n登录成功：")
     print(f"  昵称   = {sess['nickname']}")
     print(f"  userId = {sess['userId']}")
-    print(f"  角色   = {role_note}")
+    print(f"  角色   = 共 {len(roles)} 个")
     if dry:
         print("\n--dry-run，未写 session.json")
         return 0
 
-    if os.path.exists(SESS):
-        saved = read_json(SESS)
-        if str(saved.get("uin", "")).lstrip("o0") != str(sess["uin"]).lstrip("o0"):
-            print("扫码 QQ 与当前账户不一致，已保留原登录态。请使用“QQ 扫码登录”添加其他 QQ。")
-            return 3
-    write_json(SESS, sess, secret=True)
+    try:
+        save_login_roles(Path(SESS).parent, sess, roles, select_role)
+    except (ValueError, OSError):
+        print("未能核实或保存角色列表，请确认扫码 QQ 与原账户一致，并检查本机读写权限。")
+        return 3
+    if sess.get("roleConfirmed"):
+        print(f"  首选角色 = {sess['roleName']} {sess['serverName']} Lv.{sess['roleLevel']}")
+    else:
+        print("未确认首选角色，首次绑定已暂停，请打开“角色管理”核实。")
     print(f"\n已安全保存登录态：{SESS}，请勿外传")
     print("下一步：python daily.py --check")
     return 0

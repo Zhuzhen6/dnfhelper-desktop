@@ -12,7 +12,8 @@ from datetime import datetime
 from tkinter import messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 
-from desktop_schedule import is_due, validate_time
+from desktop_schedule import is_due, recovery_due, validate_time
+from desktop_background import Background, restore_existing
 from desktop_storage import data_directory, read_json, write_json
 from desktop_theme import COLORS, apply_theme, create_checkbox_images, fit_table_columns, style_log
 from desktop_details import AccountDetails, read_account_snapshot, snapshot_signature
@@ -22,7 +23,11 @@ from activity_login import existing_account, website_status
 from activity_catalog import available_all_activities, beijing_now
 from activity_chronicle import current_partner_status, read_partner_status
 from desktop_process import launch_worker, worker_log_path
-from credit_diamond import AccountQueries, SERVICES, authorize_credit
+from credit_diamond import AccountQueries, SERVICES
+from desktop_overview import clear_grant_errors, due_asset_groups
+
+
+PASSIVE = ("details", "check", "assets:stale", "assets:login")
 
 
 def load_accounts(path):
@@ -42,6 +47,9 @@ def load_accounts(path):
         if not isinstance(account["enabled"], bool):
             raise ValueError("账户定时设置无效")
         validate_time(account["time"])
+        validate_time(account.get("recovery_time", "21:30"))
+        if not isinstance(account.get("recovery", True), bool):
+            raise ValueError("补领设置无效")
     return accounts
 
 
@@ -51,6 +59,9 @@ class DesktopApp:
         self.directory = directory
         self.accounts = accounts
         self.queue = deque()
+        self.background_reads = {}
+        self.refresh_groups = None
+        self.authorization = None
         self.current = None
         self.process = None
         self.started = 0
@@ -72,7 +83,7 @@ class DesktopApp:
         root.title("DNF 助手 · 多账户任务")
         root.geometry("1480x900")
         root.minsize(1240, 800)
-        root.protocol("WM_DELETE_WINDOW", self.close)
+        root.protocol("WM_DELETE_WINDOW", self.window_close)
         apply_theme(root)
         frame = ttk.Frame(root, padding=12)
         frame.pack(fill="both", expand=True)
@@ -85,6 +96,18 @@ class DesktopApp:
         self.overview = tk.StringVar()
         ttk.Label(header, textvariable=self.overview, style="Muted.TLabel").pack(side="left", padx=20, pady=(7, 0))
         ttk.Button(header, text="＋ QQ 扫码登录", command=self.add_account).pack(side="right")
+        from desktop_overview import show_overview
+        from desktop_notices import show_notices
+        ttk.Button(header, text="资产与收益", command=lambda: show_overview(self)).pack(side="right", padx=6)
+        ttk.Button(header, text="活动配置", command=self.configure_activities).pack(side="right")
+        ttk.Button(header, text="一键补领", command=lambda: self.enqueue_selected("recover")).pack(side="right", padx=6)
+        notices = ttk.Frame(frame)
+        notices.grid(row=1, column=0, sticky="ew", padx=6, pady=(0, 8))
+        self.notice_text = tk.StringVar()
+        ttk.Button(notices, text="活动提醒", command=lambda: show_notices(self)).pack(side="left")
+        self.auth_button = ttk.Button(notices, text="补齐授权", command=self.complete_authorization)
+        self.auth_button.pack(side="left", padx=(6, 0))
+        ttk.Label(notices, textvariable=self.notice_text, style="Muted.TLabel").pack(side="left", padx=10)
         workspace = ttk.Frame(frame)
         workspace.grid(row=2, column=0, sticky="nsew")
         workspace.columnconfigure(0, weight=1)
@@ -131,12 +154,16 @@ class DesktopApp:
         self.logs = ScrolledText(log_panel, height=6, state="disabled", wrap="word")
         style_log(self.logs)
         self.logs.pack(fill="both", expand=True)
+        self.background = Background(root, directory, self.close, self.log)
+        self.last_notice = 0
+        root.bind("<Destroy>", self.destroy_background, add="+")
         ttk.Label(frame, textvariable=self.notice, style="Muted.TLabel").grid(row=4, column=0, sticky="w", pady=(6, 4))
         footer = ttk.Frame(frame)
         footer.grid(row=5, column=0, sticky="ew")
         ttk.Label(footer, text="定时按电脑时间执行，需保持程序运行；休眠时暂停，唤醒后补执行。",
                   style="Muted.TLabel").pack(side="left")
-        ttk.Button(footer, text="最小化到后台", command=root.iconify).pack(side="right")
+        ttk.Button(footer, text="最小化到后台", command=lambda: self.background.hide() or root.iconify()).pack(side="right")
+        ttk.Button(footer, text="后台设置", command=self.background.show_settings).pack(side="right", padx=(8, 0))
         from desktop_update import VERSION
         from desktop_update_dialog import show_update_dialog
         ttk.Button(footer, text="检查更新", command=lambda: show_update_dialog(self)).pack(side="right", padx=8)
@@ -156,15 +183,68 @@ class DesktopApp:
             self.tree.bind("<Control-Button-1>", self.show_account_menu)
         self.tree.bind("<Shift-F10>", self.show_account_menu_keyboard)
         self.refresh()
+        if len(self.accounts) == 1:
+            self.tree.selection_set(self.accounts[0]["id"])
+            self.update_selection()
         self.log(f"数据目录：{directory}")
+        self.plan_startup_reads()
+        root.after(300, self.tick)
+
+    def plan_startup_reads(self):
         month = beijing_now().strftime("%Y-%m")
         for account in self.accounts:
-            _, session, result, _, partner_status = self.account_snapshots[account["id"]]
-            if (all(session.get(key) for key in ("uin", "userId", "token"))
-                    and not result.get("auth_expired")
-                    and current_partner_status(partner_status, session, month) is None):
-                self.enqueue(account, "details")
-        root.after(300, self.tick)
+            uid = account["id"]
+            _, session, result, _, partner = self.account_snapshots[uid]
+            if result.get("auth_expired") or not all(session.get(k) for k in ("uin", "userId", "token")):
+                continue
+            if current_partner_status(partner, session, month) is None:
+                self.background_reads[uid, "details"] = "details"
+            path = self.account_path(account)
+            try:
+                if due_asset_groups(path, load_config(path)):
+                    self.background_reads[uid, "assets"] = "assets:stale"
+            except (OSError, ValueError, TypeError):
+                self.log(f"{account['name']}：无法读取资产或活动配置，请检查后手动刷新。")
+
+    def assets_refreshing(self, uid):
+        return bool(self.current and self.current[0]["id"] == uid
+                    and self.current[1].partition(":")[0] in ("assets", "daoju_web"))
+
+    def refreshing_groups(self, uid):
+        if not self.assets_refreshing(uid):
+            return False
+        return self.refresh_groups or True
+
+    def request_assets(self, account):
+        key = (account["id"], "assets")
+        self.background_reads.pop(key, None)
+        self.background_reads[key] = "assets:login"
+
+    def start_background_read(self):
+        if (not self.background_reads or self.current or self.queue or self.updating or self.closing
+                or self.root.grab_current() is not None):
+            return
+        # 一次只取一个，保留用户操作和定时任务的优先级。
+        key = next((key for key, op in self.background_reads.items() if op == "assets:login"),
+                   next(iter(self.background_reads)))
+        action = self.background_reads.pop(key)
+        account = next((a for a in self.accounts if a["id"] == key[0]), None)
+        if account is None:
+            return
+        _, session, result, _, _ = self.account_snapshots[key[0]]
+        if result.get("auth_expired") or not all(session.get(k) for k in ("uin", "userId", "token")):
+            return
+        if action == "details":
+            self.details_requested_at[key[0]] = time.monotonic()
+        self.enqueue(account, action)
+
+    def destroy_background(self, event):
+        if event.widget == self.root:
+            self.background.close()
+
+    def window_close(self):
+        if self.updating or not self.background.hide_on_close():
+            self.close()
 
     def account_path(self, account):
         return self.directory / "accounts" / account["id"]
@@ -226,6 +306,8 @@ class DesktopApp:
         else:
             self.empty_label.place(relx=0.5, rely=0.6, anchor="center")
         self.update_selection()
+        if getattr(self, "overview_window", None) and self.overview_window.winfo_exists():
+            self.refresh_overview()
 
     def update_checked_controls(self):
         count = len(self.checked_accounts)
@@ -237,6 +319,7 @@ class DesktopApp:
         else:
             self.checked_summary_label.pack_forget()
         self.run_button.configure(state="normal" if self.accounts else "disabled")
+        self.auth_button.configure(state="normal" if self.accounts else "disabled")
         self.pair_button.configure(state="normal" if len(self.accounts) >= 2 and not self.is_pairing() else "disabled")
 
     def update_selection(self, event=None):
@@ -247,7 +330,8 @@ class DesktopApp:
         self.selected_identifier = identifier
         self.update_checked_controls()
         account = selected[0] if len(selected) == 1 else None
-        self.details.show(account, self.account_path(account) if account else None)
+        self.details.show(account, self.account_path(account) if account else None,
+                          refreshing=self.refreshing_groups(identifier))
         if event is not None and account and not self.updating and not self.is_busy(account):
             identifier = account["id"]
             if ((self.account_path(account) / "session.json").exists()
@@ -330,15 +414,15 @@ class DesktopApp:
         if single.index("end") is None:
             single.add_command(label="请先在活动配置中勾选", state="disabled")
         menu.add_cascade(label="单独执行", menu=single)
+        menu.add_command(label="一键补领", command=lambda: self.run_account_menu_action(identifier, "recover"))
+        menu.add_command(label="刷新资产", command=lambda: self.run_account_menu_action(identifier, "assets"))
         menu.add_command(label="执行记录", command=lambda: self.run_account_menu_action(identifier, "history"))
         menu.add_separator()
-        for label, action in (("活动配置", "activities"), ("备注与定时", "edit"),
-                              ("QQ 扫码登录", "login"), ("官网授权", "website")):
+        for label, action in (("补齐授权", "authorize"), ("授权与奖励", "rewards_settings"),
+                              ("角色管理", "roles"), ("备注与定时", "edit")):
             menu.add_command(label=label, command=lambda action=action: self.run_account_menu_action(identifier, action))
         if self.tree.set(identifier, "credit") != "—":
             menu.add_command(label="查询信用分和黑钻", command=lambda: self.service_action(identifier))
-            if self.tree.set(identifier, "credit") == "去授权":
-                menu.add_command(label="信用分授权", command=lambda: self.service_action(identifier, "credit"))
         menu.add_separator()
         menu.add_command(label="删除此账户…", command=lambda: self.run_account_menu_action(identifier, "delete"))
         try:
@@ -355,11 +439,21 @@ class DesktopApp:
             from desktop_details import show_history
             show_history(self.root, account, self.account_path(account))
             return
-        if action == "activities":
-            self.configure_activities(account)
+        if action == "rewards_settings":
+            self.account_rewards(account)
+            return
+        if action == "authorize":
+            self.complete_authorization(account)
+            return
+        if action == "roles":
+            if self.is_busy(account) or self.current or self.queue:
+                messagebox.showinfo("账户忙碌", "请等任务结束后再切换角色。", parent=self.root)
+                return
+            from desktop_roles import show_roles
+            show_roles(self.root, self.account_path(account), account["name"], self.refresh)
             return
         self.tree.selection_set(identifier)
-        if action in ("run", "login", "website") or action.startswith("run:"):
+        if action in ("run", "login", "website", "assets", "recover") or action.startswith("run:"):
             self.enqueue(account, action)
             return
         commands = {"edit": self.edit_account,
@@ -417,12 +511,18 @@ class DesktopApp:
         name = tk.StringVar(value=account["name"])
         schedule = tk.StringVar(value=account["time"])
         enabled = tk.BooleanVar(value=account["enabled"])
+        recovery = tk.BooleanVar(value=account.get("recovery", True))
+        recovery_time = tk.StringVar(value=account.get("recovery_time", "21:30"))
         ttk.Label(panel, text="账户备注").grid(row=1, column=0, sticky="w", pady=8)
         entry = ttk.Entry(panel, textvariable=name, width=30)
         entry.grid(row=1, column=1, padx=10)
         ttk.Label(panel, text="每日时间 HH:MM").grid(row=2, column=0, sticky="w", pady=8)
         ttk.Entry(panel, textvariable=schedule, width=30).grid(row=2, column=1, padx=10)
         ttk.Checkbutton(panel, text="启用每日定时（电脑本地时间）", variable=enabled).grid(row=3, columnspan=2, pady=10)
+        ttk.Checkbutton(panel, text="定时后自动补领", variable=recovery).grid(row=4, column=0, sticky="w")
+        ttk.Entry(panel, textvariable=recovery_time, width=30).grid(row=4, column=1, padx=10)
+        ttk.Label(panel, text="每天最多补领一次，与全量执行至少间隔 30 分钟。", style="Muted.TLabel").grid(
+            row=5, columnspan=2, pady=10, sticky="w")
 
         def save():
             try:
@@ -431,7 +531,8 @@ class DesktopApp:
                     raise ValueError("账户备注需为 1～40 个字符")
                 clock = validate_time(schedule.get().strip())
                 updated = dict(account)
-                updated.update(name=title, time=clock, enabled=enabled.get())
+                updated.update(name=title, time=clock, enabled=enabled.get(), recovery=recovery.get(),
+                               recovery_time=validate_time(recovery_time.get().strip()))
                 accounts = [updated if existing is account else existing for existing in self.accounts]
                 write_json(self.directory / "accounts.json", accounts)
                 self.accounts = accounts
@@ -441,7 +542,7 @@ class DesktopApp:
             except (ValueError, OSError) as error:
                 messagebox.showerror("无法保存", str(error), parent=dialog)
 
-        ttk.Button(panel, text="保存账户", style="Primary.TButton", command=save).grid(row=4, columnspan=2, pady=8)
+        ttk.Button(panel, text="保存账户", style="Primary.TButton", command=save).grid(row=6, columnspan=2, pady=8)
         dialog.bind("<Escape>", lambda event: dialog.destroy())
         dialog.grab_set()
         entry.focus_set()
@@ -449,7 +550,7 @@ class DesktopApp:
     def add_account(self):
         if self.updating:
             return
-        if self.current or self.process or self.launch_future or self.queue:
+        if self.queue or self.adding_account or (self.current and self.current[1] not in PASSIVE):
             messagebox.showinfo("任务进行中", "请等待当前任务结束，再扫码添加账户。", parent=self.root)
             return
         self.adding_account = {"id": uuid.uuid4().hex, "name": "新账户", "enabled": False, "time": "09:00"}
@@ -471,7 +572,11 @@ class DesktopApp:
                     existing = next((item for item in self.accounts if item["id"] == target.name), None)
                     if existing is None:
                         raise ValueError("账户记录已变更")
-                    write_json(target / "session.json", session, secret=True)
+                    if (path / "roles.json").is_file():
+                        from desktop_roles import transfer_roles
+                        transfer_roles(path, target)
+                    else:
+                        write_json(target / "session.json", session, secret=True)
                     self.refresh()
                     self.log(f"已更新账户「{existing['name']}」的登录，保留原有备注、定时和活动配置。")
                     return existing
@@ -517,38 +622,56 @@ class DesktopApp:
         cell = self.queries.cells.get((directory, kind))
         if not cell or cell.pending:
             return
-        if cell.text not in ("去授权", "重新登录"):
-            self.queries.request(cell)
-        elif kind == "diamond":
-            self.run_account_menu_action(identifier, "login")
+        if cell.text in ("去授权", "重新登录"):
+            self.run_account_menu_action(identifier, "authorize")
             return
-        else:
-            def finished(message):
-                if self.queries.cells.get((directory, kind)) is not cell:
-                    return
-                cell.pending = False
-                cell.text = "去授权"
-                if message:
-                    self.log(message)
-                else:
-                    self.queries.request(cell)
-                self.refresh()
-
-            cell.pending = True
-            cell.text = "授权中"
-            self.refresh()
-            authorize_credit(self.root, cell, finished)
-            return
+        self.queries.request(cell)
         self.refresh()
 
-    def configure_activities(self, account=None):
-        account = account or self.one_account()
-        if not account:
+    def complete_authorization(self, account=None, *, parent=None, on_change=None):
+        from desktop_authorization import AuthorizationDialog
+        if self.authorization:
+            self.authorization.window.lift()
+            return self.authorization.window
+        if account is None:
+            account = self.accounts[0] if len(self.accounts) == 1 else self.one_account()
+        if not account or account not in self.accounts or self.updating:
             return
+        if self.queue or (self.current and self.current[1] not in PASSIVE):
+            messagebox.showinfo("任务进行中", "请等当前任务结束后再补齐授权。", parent=parent or self.root)
+            return
+        self.authorization = AuthorizationDialog(self, account, parent or self.root, on_change)
+        return self.authorization.window
+
+    def activities_changed(self):
+        self.last_notice = 0
+        self.refresh()
+
+    def configure_activities(self):
+        def saved(count):
+            self.activities_changed()
+            self.log(f"已保存 {count} 项活动，所有现有和新增账户将在下次执行时使用。")
+
+        return show_activity_dialog(self.root, self.directory, self.accounts, saved, self.activities_changed)
+
+    def account_rewards(self, account):
+        from activity_account_dialog import show_account_dialog
+
         if self.is_busy(account):
-            messagebox.showinfo("账户忙碌", "请等待任务结束或停止后再修改活动", parent=self.root)
+            messagebox.showinfo("账户忙碌", "请等待任务结束后再更新授权或查看奖励。", parent=self.root)
             return
-        show_activity_dialog(self.root, self.account_path(account), account["name"], self.refresh)
+
+        def start_action(action):
+            if self.is_busy(account) or self.current or self.queue or self.updating:
+                return False
+            self.enqueue(account, action)
+            self.start_next()
+            return bool(self.current)
+
+        return show_account_dialog(self.root, self.account_path(account), account["name"], self.activities_changed,
+                                   start_action, lambda: self.is_busy(account),
+                                   lambda parent, changed: self.complete_authorization(
+                                       account, parent=parent, on_change=changed))
 
     def delete_account(self):
         account = self.one_account()
@@ -603,15 +726,19 @@ class DesktopApp:
         if self.updating:
             self.log("正在更新，暂不启动任务。")
             return
-        if action in ("login", "website", "run") or action.startswith("run:"):
+        if action == "assets" and self.assets_refreshing(account["id"]):
+            self.log(f"{account['name']}：正在刷新资产，请勿重复点击。")
+            return
+        if action in ("login", "website", "run", "recover", "assets") or action.startswith("run:"):
             # 用户操作优先于排队中的只读刷新，已开始的刷新结束后再执行一次。
-            passive = ("check", "details")
-            self.queue = deque((a, op) for a, op in self.queue if a != account or op not in passive)
-            running_check = self.current and self.current[0] == account and self.current[1] in passive
+            self.queue = deque((a, op) for a, op in self.queue if a != account or op not in PASSIVE)
+            running_check = self.current and self.current[0] == account and self.current[1] in PASSIVE
             pending = [op for a, op in self.queue if a == account]
             if not self.is_pairing() and running_check and not pending:
+                self.background_reads.pop((account["id"], action), None)
                 self.queue.append((account, action))
-                next_step = {"website": "打开官网授权", "login": "打开助手登录"}.get(action, "自动领奖")
+                next_step = {"website": "打开官网授权", "login": "打开助手登录",
+                             "assets": "刷新资产", "recover": "复查补领"}.get(action, "自动领奖")
                 self.log(f"{account['name']}：检查完成后{next_step}")
                 return
         if self.is_busy(account):
@@ -622,6 +749,7 @@ class DesktopApp:
             self.statuses[account["id"]] = "请先扫码登录"
             self.refresh()
             return
+        self.background_reads.pop((account["id"], action), None)
         self.queue.append((account, action))
         if action != "details":
             self.statuses[account["id"]] = "排队中"
@@ -631,6 +759,20 @@ class DesktopApp:
         if self.current or self.process or not self.queue or self.closing:
             return
         account, action = self.queue.popleft()
+        self.refresh_groups = {"daoju"} if action == "daoju_web" else None
+        if action == "assets:stale":
+            path = self.account_path(account)
+            try:
+                self.refresh_groups = due_asset_groups(path, load_config(path))
+                if not self.refresh_groups:
+                    self.statuses.pop(account["id"], None)
+                    self.refresh()
+                    return
+            except (OSError, ValueError, TypeError):
+                self.statuses[account["id"]] = "资产记录异常"
+                self.log(f"{account['name']}：请检查活动配置和资产记录后手动刷新。")
+                self.refresh()
+                return
         try:
             self.current = (account, action)
             self.started = time.monotonic()
@@ -647,6 +789,8 @@ class DesktopApp:
                 self.statuses[account["id"]] = "启动失败"
             self.log(f"启动失败：{type(error).__name__}")
             self.finish_account_addition(account, False)
+            if self.authorization:
+                self.authorization.worker_done(account, action, False)
             self.refresh()
 
     def poll_worker_launch(self):
@@ -662,7 +806,9 @@ class DesktopApp:
             elif action == "pair":
                 self.log("正在配对本机编年史搭档")
             elif action != "details":
-                states = {"login": "等待扫码", "website": "官网授权中", "run": "领奖中", "check": "检查中"}
+                states = {"login": "等待扫码", "website": "官网授权中", "run": "领奖中", "check": "检查中",
+                          "forum_login": "论坛登录中", "daoju_web": "快捷查聚豆", "rewards": "查看奖励",
+                          "recover": "复查待领取项", "assets": "刷新资产"}
                 self.statuses[account["id"]] = states[action.partition(":")[0]]
                 self.log(f"{account['name']}：{self.statuses[account['id']]}")
         except OSError as error:
@@ -672,8 +818,12 @@ class DesktopApp:
                 self.statuses[account["id"]] = "启动失败"
             self.log(f"启动失败：{type(error).__name__}")
             self.finish_account_addition(account, False)
-        if self.process and not self.cancelled and not self.closing and action == "run" and is_due(account, datetime.now()):
-            account["last_scheduled"] = datetime.now().date().isoformat()
+            if self.authorization:
+                self.authorization.worker_done(account, action, False)
+        if self.process and not self.cancelled and not self.closing and (
+                action == "recover" or (action == "run" and is_due(account, datetime.now()))):
+            field = "last_recovery" if action == "recover" else "last_scheduled"
+            account[field] = datetime.now().date().isoformat()
             try:
                 self.persist()
             except OSError:
@@ -708,22 +858,35 @@ class DesktopApp:
             write_json(path, updated, secret=True)
             self.refresh()
         self.log(f"{account['name']}：官网{state}。")
-        # 授权完成即可领奖，无需在登录时逐个检查全部活动。
+        groups = []
         if not website_only:
-            # refresh 已随 session.json 的改变触发两项查询。
-            self.enqueue(account, "details")
+            groups.extend(("chronicle", "diamond"))
+            self.background_reads[account["id"], "details"] = "details"
+        if state == "已验证":
+            groups.extend(("phone", "xinyue"))
+            settings = load_config(self.account_path(account))
+            if not settings["daoju_cookie"]:
+                groups.append("daoju")
+        self.request_assets(account)
+        try:
+            clear_grant_errors(self.account_path(account), *groups)
+        except (ValueError, OSError):
+            self.log("资产历史暂时无法读取，授权结果已保留。")
 
     def tick(self):
         if self.closing:
             return
         try:
             if self.queries.poll():
+                self.last_notice = 0
                 self.refresh()
+                if self.authorization:
+                    self.authorization.refresh()
             self.poll_worker_launch()
             if self.process:
                 self.read_output()
                 code = self.process.poll()
-                limit = 600 if self.current[1] in ("login", "website") else 7200
+                limit = 600 if self.current[1].partition(":")[0] in ("login", "website", "forum_login", "daoju_web") else 7200
                 if code is None and time.monotonic() - self.started > limit:
                     self.log("执行超时，正在停止；可检查网络后重新执行")
                     self.stop()
@@ -731,14 +894,19 @@ class DesktopApp:
                     self.read_output()
                     account, action = self.current
                     status = ("已停止，部分任务可能已完成" if self.cancelled else
+                              "资产已刷新" if action.startswith("assets") and code == 0 else
+                              "部分资产待处理，请查看日志" if action.startswith("assets") and code == 1 else
+                              "资产刷新失败，请查看日志" if action.startswith("assets") else
                               "助手已登录" if action == "login" and code == 0 else
                               "已取消登录" if action == "login" and code == 4 else
                               "已跳过官网授权" if action == "website" and code == 4 else
+                              "已跳过快捷查聚豆" if action == "daoju_web" and code == 4 else
+                              "聚豆已更新" if action == "daoju_web" and code == 0 else
                               "任务详情已刷新（未执行任务）" if action == "details" and code == 0 else
                               "完成" if code == 0 else
                               "有待处理项目，请查看日志" if code == 1 and action != "login" else
                               "失败，请查看日志或重新登录")
-                    if action not in ("login", "pair") and code == 1 and not self.cancelled:
+                    if action.partition(":")[0] in ("run", "details", "check", "recover") and code == 1 and not self.cancelled:
                         try:
                             result = read_json(self.account_path(account) / "result.json")
                             if result.get("auth_expired"):
@@ -757,6 +925,7 @@ class DesktopApp:
                     for filename in ("qq_oauth.json", "qr_state.json", "qr_login.png"):
                         (self.account_path(account) / filename).unlink(missing_ok=True)
                     self.process = self.current = None
+                    self.last_notice = 0
                     self.refresh()
                     if action == "website" and code == 0 and not self.cancelled:
                         self.after_login(account, website_only=True)
@@ -764,12 +933,29 @@ class DesktopApp:
                         target = login_account or (account if account in self.accounts else None)
                         if target:
                             self.after_login(target)
+                    if self.authorization:
+                        self.authorization.worker_done(account, action, code == 0 and not self.cancelled,
+                                                       skipped=action in ("website", "daoju_web") and code == 4 and not self.cancelled)
             now = datetime.now()
+            if not self.last_notice or time.monotonic() - self.last_notice >= 60:
+                from desktop_notices import homepage_notice
+                self.last_notice = time.monotonic()
+                try:
+                    self.notice_text.set(homepage_notice(self))
+                except (OSError, ValueError, TypeError, KeyError, tk.TclError):
+                    self.notice_text.set("暂时无法刷新提醒，请检查活动配置")
             for account in self.accounts:
-                if (not self.updating and is_due(account, now) and not self.is_busy(account)
-                        and time.monotonic() >= self.schedule_retry_after.get(account["id"], 0)):
+                if (self.updating or self.is_busy(account) or not account["enabled"]
+                        or time.monotonic() < self.schedule_retry_after.get(account["id"], 0)
+                        or self.root.grab_current() is not None):
+                    continue
+                result = self.account_snapshots[account["id"]][2]
+                if is_due(account, now):
                     if (self.account_path(account) / "session.json").exists():
                         self.enqueue(account, "run")
+                elif recovery_due(account, result, now) and (self.account_path(account) / "session.json").exists():
+                    self.enqueue(account, "recover")
+            self.start_background_read()
             self.start_next()
             running = "无"
             if self.current and self.current[1] != "details":
@@ -783,6 +969,7 @@ class DesktopApp:
             self.root.after(300, self.tick)
 
     def stop(self):
+        self.background_reads.clear()
         for account, action in self.queue:
             if action == "pair":
                 continue
@@ -790,8 +977,15 @@ class DesktopApp:
             # 停止后当天不再自动入队，次日照常执行。
             if account["enabled"] and action == "run":
                 account["last_scheduled"] = datetime.now().date().isoformat()
+            if account["enabled"] and action in ("run", "recover"):
+                account["last_recovery"] = datetime.now().date().isoformat()
         self.queue.clear()
         if self.current:
+            account, action = self.current
+            if action == "run" and is_due(account, datetime.now()):
+                account["last_scheduled"] = datetime.now().date().isoformat()
+            if account["enabled"] and action in ("run", "recover"):
+                account["last_recovery"] = datetime.now().date().isoformat()
             self.cancelled = True
         if self.process and self.process.poll() is None:
             self.process.terminate()
@@ -859,11 +1053,15 @@ def launch():
         accounts = load_accounts(directory / "accounts.json")
         from desktop_update_dialog import check_on_startup
         app = DesktopApp(root, directory, accounts)
-        root.deiconify()
-        check_on_startup(app)
+        if not app.background.start_hidden():
+            root.deiconify()
+            check_on_startup(app)
         root.mainloop()
         return 0
     except (OSError, ValueError, KeyError, TypeError) as error:
+        if isinstance(error, OSError) and restore_existing():
+            root.destroy()
+            return 0
         messagebox.showerror("无法启动", f"程序可能已运行，或本机配置无法读取。\n"
                              f"请检查：{directory}\n错误类型：{type(error).__name__}\n"
                              "配置文件会保留，不会自动覆盖。", parent=root)

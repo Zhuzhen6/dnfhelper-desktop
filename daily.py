@@ -33,6 +33,8 @@ import time
 
 import peak_client as pc
 import native_client as nc
+from activity_catalog import beijing_now
+from activity_chronicle import record_chronicle_receipt
 from activity_http import ActivityError
 from desktop_tasks import OBSOLETE_TOPIC_TASK_ID
 
@@ -91,14 +93,28 @@ def run(check_only: bool = False) -> dict:
         print(f"[{action}] {json.dumps(result, ensure_ascii=False)[:300]}",
               flush=True)
 
+    def claim_task(aid, name):
+        reply = pc.claim_task(aid)
+        log(f"claim-task-{aid}", reply)
+        record_chronicle_receipt(summary, f"编年史任务 {name or aid}", reply, task=True)
+
+    def claim_sign():
+        reply = pc.claim_sign()
+        log("claim-sign", reply)
+        record_chronicle_receipt(summary, f"签到礼包 {day}", reply)
+        if str(reply.get("code") or reply.get("result")) != "200":
+            summary["pending"].append(
+                f"签到已成功，但礼包领取失败："
+                f"{reply.get('code') or reply.get('result')} {reply.get('msg', '')}"
+                "（基础礼包需绑定游戏角色）")
+
     # ---- 1. 签到礼包 ----
     #
     # signStatus: 0=未签到, 1=已签到；giftStatus: 0=未领, 1=已领。
     # 这是独立的两件事，必须分开报 —— 别把「领奖失败」说成「没签到」。
     if not check_only:
         try:
-            from datetime import date
-            day = str(date.today())
+            day = beijing_now().date().isoformat()
 
             def sign_state() -> dict:
                 mg = pc.call("POST", "/yoyo/dnf/getmonthsigngifts")["data"]
@@ -112,14 +128,14 @@ def run(check_only: bool = False) -> dict:
                 """
                 deadline = time.time() + secs
                 cur = sign_state()
-                while cur.get("signStatus") != 1 and time.time() < deadline:
+                while str(cur.get("signStatus")) != "1" and time.time() < deadline:
                     time.sleep(step)
                     cur = sign_state()
                 return cur
 
             st = sign_state()
             if st:
-                if st.get("signStatus") == 0:
+                if str(st.get("signStatus")) == "0":
                     # 签到埋点序列：eid 取自任务 001 的 mEventId
                     er = {}
                     for eid in ("21437", "21374"):
@@ -131,17 +147,13 @@ def run(check_only: bool = False) -> dict:
                     log("sign-experiment-analysis", er)
                     st = wait_sign()
 
-                if st.get("signStatus") == 1:
-                    if st.get("giftStatus") == 1:
+                if str(st.get("signStatus")) == "1":
+                    if str(st.get("giftStatus")) == "1":
                         log("claim-sign", "今日已领取")
+                    elif str(st.get("giftStatus")) == "0":
+                        claim_sign()
                     else:
-                        r = pc.claim_sign()
-                        log("claim-sign", r)
-                        if (r.get("code") or r.get("result")) != 200:
-                            summary["pending"].append(
-                                f"签到已成功，但礼包领取失败："
-                                f"{r.get('code') or r.get('result')} {r.get('msg', '')}"
-                                "（基础礼包需绑定游戏角色）")
+                        summary["pending"].append("签到礼包状态不明，请在助手核实")
                 else:
                     summary["pending"].append(
                         "签到状态待确认（服务端尚未更新，将在任务结束后复查）")
@@ -158,27 +170,22 @@ def run(check_only: bool = False) -> dict:
             summary["pending"].append(f"{aid} {name}：mStatus={st}（check 模式未动）")
             continue
         try:
-            if st == 2:
-                log(f"claim-task-{aid}", pc.claim_task(aid))
+            if st == 2 or st == 0 and aid in ("001", "005", "009"):
+                # 001 可以直接领取，005 和 009 由服务端判断是否已登录或通关。
+                claim_task(aid, name)
             elif st == 0:
-                if aid == "001":
-                    # 服务端对 001 不校验完成状态，0 也能直接领
-                    log("claim-task-001", pc.claim_task("001"))
-                elif aid in ("005", "009"):
-                    # 由领奖接口校验真实通关条件，不用浏览上报替代游戏行为。
-                    log(f"claim-task-{aid}", pc.claim_task(aid))
-                elif aid == "008":
+                if aid == "008":
                     rep = pc.report_action("008")
                     log("report-action-008", rep)
                     if wait_status("008") == 2:
-                        log("claim-task-008", pc.claim_task("008"))
+                        claim_task(aid, name)
                 elif aid == "049":
                     # App 打开地区排行榜页时发 actionreport actionId=049
                     # （与 008 同一条无签名明文通道），服务端随即推到 2。
                     rep = pc.report_action("049")
                     log("report-action-049", rep)
                     if wait_status("049") == 2:
-                        log("claim-task-049", pc.claim_task("049"))
+                        claim_task(aid, name)
                     else:
                         summary["pending"].append(
                             f"049 {name}：actionreport 后仍非 2"
@@ -198,7 +205,7 @@ def run(check_only: bool = False) -> dict:
                         time.sleep(1)
                     log(f"native-browse-{aid}", calls)
                     if wait_status(aid, secs=20) == 2:
-                        log(f"claim-task-{aid}", pc.claim_task(aid))
+                        claim_task(aid, name)
                     else:
                         summary["pending"].append(
                             f"{aid} {name}：打开动态后仍 mStatus=0"
@@ -217,7 +224,7 @@ def run(check_only: bool = False) -> dict:
                         time.sleep(1)
                     log(f"native-browse-{aid}", calls)
                     if wait_status(aid, secs=20) == 2:
-                        log(f"claim-task-{aid}", pc.claim_task(aid))
+                        claim_task(aid, name)
                     else:
                         summary["pending"].append(
                             f"{aid} {name}：原生接口浏览后仍 mStatus=0")
@@ -226,7 +233,7 @@ def run(check_only: bool = False) -> dict:
                     rep = pc.report_action(aid)
                     log(f"report-action-{aid}", rep)
                     if wait_status(aid) == 2:
-                        log(f"claim-task-{aid}", pc.claim_task(aid))
+                        claim_task(aid, name)
                     else:
                         summary["pending"].append(
                             f"{aid} {name}：report 不认（data:1），待分析")
@@ -236,11 +243,12 @@ def run(check_only: bool = False) -> dict:
     if not check_only and any(message.startswith("签到状态待确认") for message in summary["pending"]):
         try:
             final_sign = sign_state()
-            if final_sign.get("signStatus") == 1 or final_sign.get("giftStatus") == 1:
+            received = str(final_sign.get("giftStatus"))
+            if received == "1" or (str(final_sign.get("signStatus")) == "1" and received == "0"):
                 summary["pending"] = [message for message in summary["pending"]
                                       if not message.startswith("签到状态待确认")]
-                if final_sign.get("giftStatus") != 1:
-                    log("claim-sign", pc.claim_sign())
+                if received == "0":
+                    claim_sign()
                 else:
                     log("claim-sign", "今日已领取")
         except Exception as ex:
@@ -249,7 +257,9 @@ def run(check_only: bool = False) -> dict:
     # ---- 3. 基础礼包 ----
     if not check_only:
         try:
-            log("claim-basic-all", pc.claim_basic_all())
+            result = pc.claim_basic_all()
+            log("claim-basic-all", result)
+            record_chronicle_receipt(summary, "编年史等级礼包", result, batch=True)
         except ActivityError as ex:
             if ex.code == "200031":
                 log("claim-basic-all", "当前无可领取礼包")
@@ -263,6 +273,8 @@ def run(check_only: bool = False) -> dict:
         top = pc.call("POST", "/yoyo/dnf/getuseractivitytopinfo")["data"]
         summary["exp_total"] = top.get("totalExp")
         summary["level"] = top.get("level")
+        if str(top.get("point")).isdecimal():
+            summary.setdefault("assets", {})["fragments"] = int(top["point"])
     except Exception:  # noqa: BLE001
         pass
     return summary

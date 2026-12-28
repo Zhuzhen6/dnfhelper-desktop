@@ -18,13 +18,58 @@
 
 活动接口、流程 ID、签名方式、活动日期与礼包处理参考其 `djc_helper.py`、`urls.py`、`sign.py` 等源码。
 
+本期目录和截止时间核对了 [fzls/djc_helper 的在用活动清单](https://github.com/fzls/djc_helper/blob/7fccf19574e5edf61ef0bd23b98aa7dd774719c3/djc_helper.py#L673) 和 [活动日期](https://github.com/fzls/djc_helper/blob/7fccf19574e5edf61ef0bd23b98aa7dd774719c3/urls.py#L53)。道聚城签到及奖励、心悦会员礼包及运镖、编年史碎片、论坛签到和手机积分参考同版本 `djc_helper.py` 中对应活动的流程和条件。桌面端使用独立确认窗口处理兑换，论坛通过 Chrome 操作官方页面，心悦 App 的 G 分兑换留在官方 App 内。
+
+「登仙录预热」另参考 [fzls/djc_helper 的 dnf_dxl](https://github.com/fzls/djc_helper/blob/7fccf19574e5edf61ef0bd23b98aa7dd774719c3/djc_helper.py#L11190) 和同版本的 `urls.py`。进度回查、法宝图保存和领取条件依据[官网活动页](https://dnf.qq.com/cp/a20261218dxl/index.html)及其公开脚本实现。
+
 项目使用者于 2026-11-06 明确表示已获得作者授权，要求接入并公开发布。本次依据该授权确认实施；这份记录不替代或扩大作者对原仓库代码的授权，也不声称原仓库采用 GPL-3.0。
 
-新增桌面集成代码与修改遵循本项目 GPL-3.0；原作者的权利和署名保留。未整包引入原项目的付费检查、统计上报、云端匹配、自动更新或密码登录机制。
+荣耀镖局参考同版本的[队伍查询、入队和建队流程](https://github.com/fzls/djc_helper/blob/7fccf19574e5edf61ef0bd23b98aa7dd774719c3/djc_helper.py#L1928)和[心悦角色服务](https://github.com/fzls/djc_helper/blob/7fccf19574e5edf61ef0bd23b98aa7dd774719c3/djc_helper.py#L2260)。桌面端使用助手角色核定首次绑定，支持本机自动匹配、双方互选固定搭档和邀请码。心悦勇士币与成就点商品参考同版本的 [config_ui.py](https://github.com/fzls/djc_helper/blob/7fccf19574e5edf61ef0bd23b98aa7dd774719c3/config_ui.py)，提交前须根据心悦官网核对商品、编号、币种及价格。
+
+自动计划的本机授权、额度与保留数量、资产快照和补领条件由桌面端单独实现。
+
+新增桌面集成代码与修改遵循本项目 GPL-3.0，保留原作者的权利和署名。未接入原项目的付费检查、统计上报、云端匹配、自动更新或密码登录机制。
 
 ## 运行依赖
 
-requests：Apache-2.0；tzdata：Apache-2.0 / IANA 时区数据；Python/Tk 与 PyInstaller 按各自许可证分发。PyInstaller 的打包例外允许分发生成的可执行文件。
+[Requests](https://github.com/psf/requests) 和 [Playwright for Python](https://github.com/microsoft/playwright-python) 遵循 Apache-2.0。[tzdata](https://github.com/python/tzdata) 使用 Apache-2.0 和 IANA 时区数据。Python/Tk 与 PyInstaller 按各自许可证分发。PyInstaller 的打包例外允许分发生成的可执行文件。
+
+### [pywin32 311](https://github.com/mhammond/pywin32/tree/b311)
+
+Windows 系统托盘使用 pywin32。以下保留上游 [win32/License.txt](https://github.com/mhammond/pywin32/blob/b311/win32/License.txt) 的版权和许可声明。
+
+```text
+Unless stated in the specfic source file, this work is
+Copyright (c) 1994-2008, Mark Hammond
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+
+Redistributions of source code must retain the above copyright notice,
+this list of conditions and the following disclaimer.
+
+Redistributions in binary form must reproduce the above copyright
+notice, this list of conditions and the following disclaimer in
+the documentation and/or other materials provided with the distribution.
+
+Neither name of Mark Hammond nor the name of contributors may be used
+to endorse or promote products derived from this software without
+specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS ``AS
+IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
+TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A
+PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE REGENTS OR
+CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
 
 ## 桌面功能参考
 

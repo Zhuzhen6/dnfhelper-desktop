@@ -6,24 +6,21 @@ BEIJING = ZoneInfo("Asia/Shanghai")
 ACTIVITIES = {
     "chronicle": ("编年有礼与搭档奖励", "", "https://dzhu.qq.com/fe/dnf/calculation4.0/"),
     "phone": ("绑定手机月度领奖", "2029-03-31 23:59:59", "https://dnf.qq.com/cp/a20230817info/"),
-    "wegame26": ("WeGame 福利嘉年华", "2026-12-23 23:59:59", "https://dnf.qq.com/cp/a20261102wegame/index.html"),
-    "arena26": ("井盖杯挑战赛", "2026-12-27 23:59:59", "https://dnf.qq.com/cp/a20261126covers/index.html"),
+    "dxl26": ("登仙录预热", "2027-01-28 23:59:59", "https://dnf.qq.com/cp/a20261218dxl/index.html"),
     "festival26": ("官网嘉年华盛典", "2027-01-06 18:00:00", "https://dnf.qq.com/cp/celebration/index.html"),
     "guide26": ("嘉年华回流引导秘籍", "2027-04-23 23:59:59", "https://dnf.qq.com/cp/a20260107guide/"),
     "gbot26": ("神迹冒险家专属见面礼", "2026-12-29 23:59:59",
                "https://act.gbot.qq.com/gbot/act/a28ce67a73a8847e6ac715be7ae1b1a74/index.html"),
     "xinyue": ("心悦游戏特权专区", "",
                "https://act.xinyue.qq.com/act/a20231103dnf/index.html"),
-    "daoju": ("道聚城每日聚豆签到", "",
+    "forum": ("DNF 官方论坛签到", "", "https://dnf.gamebbs.qq.com/plugin.php?id=k_misign:sign"),
+    "daoju": ("道聚城签到与任务奖励", "",
               "https://daoju.qq.com/mall/judou.shtml?sBizCode=dnf"),
 }
 
 # 官方网页只供本人打开，不能加入领奖队列。
 PORTALS = {
-    "xinyue_festival": ("心悦嘉年华", "2026-12-23 23:59:59",
-                        "https://act.xinyue.qq.com/tgclub/act/a6f3873f0b9f4413281172a59c288c8ec/index.html?closeTgclubTopBar=1"),
-    "xinyue_cup": ("心悦赏光杯", "2026-12-25 23:59:59",
-                   "https://act.xinyue.qq.com/tgclub/act/a7877647d51d64ca89201267262319f7c/index.html?closeTgclubTopBar=1"),
+    "xinyue_app": ("心悦 App · G 分兑换（需在 App 内操作）", "", "https://xinyue.qq.com/beta/#/download"),
     "kazan": ("卡赞联动奖励", "2026-12-31 23:59:59",
               "https://kazan.qq.com/act/a20251210milestone/"),
     "start": ("DNF × START 云游戏", "",
@@ -32,24 +29,27 @@ PORTALS = {
                 "https://dzhu.qq.com/fe/dnf/column-subscribtion/dz_share/dz_5gjp1z9o5igv/?share=1&subGameId=10014&fromSource=3&gameId=1006"),
 }
 STARTS = {
+    "dxl26": "2026-12-18 00:00:00",
     "kazan": "2026-11-20 10:00:00",
-    "wegame26": "2026-12-01 10:00:00",
-    "arena26": "2026-11-26 10:00:00",
     "festival26": "2026-11-26 10:00:00",
     "guide26": "2026-11-26 00:00:00",
 }
-WEB_ACTIVITIES = frozenset(ACTIVITIES) - {"chronicle"}
+WEB_ACTIVITIES = frozenset(ACTIVITIES) - {"chronicle", "forum"}
 
 
 def beijing_now():
     return datetime.now(BEIJING)
 
 
-def _available(catalog, now):
+def beijing_stamp(now=None):
     clock = now or beijing_now()
     if clock.tzinfo is not None:
         clock = clock.astimezone(BEIJING)
-    stamp = clock.strftime("%Y-%m-%d %H:%M:%S")
+    return clock.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _available(catalog, now):
+    stamp = beijing_stamp(now)
     return {key: item for key, item in catalog.items()
             if STARTS.get(key, "") <= stamp and (not item[1] or stamp <= item[1])}
 
@@ -63,7 +63,13 @@ def available_portals(now=None):
 
 
 def default_activities():
-    return [key for key in available_activities() if key != "daoju"]
+    return list(available_activities())
+
+
+def unexpired_rules(rules, now=None):
+    """配置和采集窗口可编辑未开始的自定义活动，已结束的规则只保留文件。"""
+    stamp = beijing_stamp(now)
+    return {key: rule for key, rule in rules.items() if not rule["end"] or stamp <= rule["end"]}
 
 
 def custom_activity_catalog(now=None, rules=None):
@@ -71,10 +77,7 @@ def custom_activity_catalog(now=None, rules=None):
     if rules is None:
         from activity_rules import load_rules
         rules = load_rules()
-    clock = now or beijing_now()
-    if clock.tzinfo is not None:
-        clock = clock.astimezone(BEIJING)
-    stamp = clock.strftime("%Y-%m-%d %H:%M:%S")
+    stamp = beijing_stamp(now)
     return {key: (rule["name"], rule["end"], rule["url"]) for key, rule in rules.items()
             if (not rule["start"] or rule["start"] <= stamp)
             and (not rule["end"] or stamp <= rule["end"])}

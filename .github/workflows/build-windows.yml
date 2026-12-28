@@ -43,7 +43,7 @@ jobs:
           from unittest.mock import patch
           from desktop_update_install import apply_update
           from desktop_update import gitee_repository, VERSION
-          assert VERSION == '0.4.9'
+          assert VERSION == '0.5.0'
           assert gitee_repository() == 'sweetzz/dnfzhu-shi-ou'
           with tempfile.TemporaryDirectory() as folder:
               target = Path(folder) / 'DNFHelperDesktop.exe'
@@ -99,7 +99,6 @@ jobs:
           root = tk.Tk()
           root.withdraw()
           from desktop_app import DesktopApp
-          from activity_dialog import show_activity_dialog
           with tempfile.TemporaryDirectory() as folder:
               directory = Path(folder)
               app = DesktopApp(root, directory, [])
@@ -109,8 +108,9 @@ jobs:
               assert not hasattr(app, 'check_button')
               assert len(app.details.tasks['columns']) == 4
               assert 'assistant_login' in app.tree['columns'] and 'web_login' in app.tree['columns']
-              show_activity_dialog(root, directory, '离线界面检查')
+              dialog = app.configure_activities()
               root.update()
+              assert '全部账户' in dialog.title()
               assert len(root.winfo_children()) > 1
           root.destroy()
           print('语法、Tk 和 Windows DPAPI 检查通过')

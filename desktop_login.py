@@ -69,10 +69,11 @@ PAGE = PAGE.replace("SCRIPT_HASH", base64.b64encode(hashlib.sha256(_script.encod
 def assistant_login(directory, show, closed):
     """助手登录：优先真实 WebView 一次扫码双登，失败回退纯脚本两次扫码。
 
-    返回 True 表示一码双登已完成官网授权，调用方无需再派生。
+    True 表示双登完成，None 表示只需继续官网步骤，False 表示脚本扫码后尚未同步官网。
     """
-    if webview_dual_login(directory, show, closed):
-        return True
+    result = webview_dual_login(directory, show, closed)
+    if result is not False:
+        return result
     if closed.is_set():
         raise ActivityError("已取消登录。")
     # 回退路径：原有纯 requests 扫码（拿助手票据后再单独授权官网）。
@@ -84,7 +85,7 @@ def assistant_login(directory, show, closed):
     path = directory / "qr_login.png"
     sys.argv = ["qq_login.py", "qr"]
     try:
-        code = qq_login.main(lambda: show("扫码登录", "请用手机 QQ 扫码并确认一次（官网将自动授权）", path.read_bytes()), cancelled=closed)
+        code = qq_login.main(lambda: show("扫码登录", "请用手机 QQ 扫码确认，随后自动核对官网授权", path.read_bytes()), cancelled=closed)
     finally:
         path.unlink(missing_ok=True)
     if code or closed.is_set():
@@ -136,7 +137,7 @@ def _confirm_credit(target, uin, page, show, closed):
 
 
 def webview_dual_login(directory, show, closed):
-    """先完成助手与官网，再允许用户在同一浏览器中确认信用分。"""
+    """只有助手尚未登录时才返回 False，允许启动备用扫码。"""
     import time
     from webview_dual import APP_ID, scan, connect_cookie
     from desktop_storage import write_json
@@ -145,7 +146,8 @@ def webview_dual_login(directory, show, closed):
         show("扫码登录 · 一码双登", "请用手机 QQ 扫码并确认，助手与官网一次登录", png)
 
     show("正在准备扫码", "正在打开登录页面…")
-    logged_in = False
+    assistant_saved = False
+    state = "待验证"
     try:
         with scan(display_qr, closed) as (access_token, openid, page):
             if not access_token or not openid or closed.is_set():
@@ -164,16 +166,18 @@ def webview_dual_login(directory, show, closed):
             try:
                 if login_new_account.main():
                     return False
+                assistant_saved = True
+                show("正在同步官网授权", "助手已登录，正在核对官网授权。可暂时跳过。", website=True)
             finally:
                 (directory / "qq_oauth.json").unlink(missing_ok=True)
 
-            show("正在同步官网授权", "一次扫码同时登录助手和官网，正在核对账户")
+            if closed.is_set():
+                return None
             uin = read_json(directory / "session.json").get("uin", "")
             target = existing_account(directory, uin)
             state = check_website(target, connect_cookie(uin, openid, access_token), cancelled=closed)
             print(f"一码双登官网授权：{state}", flush=True)
-            logged_in = state == "已验证"
-            if logged_in and not closed.is_set():
+            if state == "已验证" and not closed.is_set():
                 notice = _confirm_credit(target, uin, page, show, closed)
                 print(notice, flush=True)
                 try:
@@ -183,9 +187,15 @@ def webview_dual_login(directory, show, closed):
                     pass
     except Exception as error:
         # 信用分页面关闭、浏览器退出都不能触发已经成功的助手重新扫码。
-        if not logged_in and not closed.is_set():
+        if not assistant_saved and not closed.is_set():
             print(f"一码双登不可用，回退两次扫码（{type(error).__name__}）。", flush=True)
-    return logged_in
+    if not assistant_saved:
+        return False
+    if state == "已验证":
+        return True
+    if state == "待验证" and not closed.is_set():
+        raise ActivityError("助手已登录。官网暂时无法验证，可重试官网授权或暂时跳过。")
+    return None
 
 
 def website_login(directory, show, closed):
@@ -279,10 +289,11 @@ class LoginFlow:
         self.result = 4
 
     def run(self, render):
-        def show(title, message, image=None, retry=False, *, credit=False):
-            if credit:
+        def show(title, message, image=None, retry=False, *, website=False, credit=False):
+            if website or credit:
                 # 进入可跳过的步骤前即保留成功结果，关闭窗口也不会丢失新账户。
                 self.result = 0
+                self.web = True
             if not self.closed.is_set():
                 render("credit" if credit else self.web, title, message, image, retry)
 
@@ -297,7 +308,7 @@ class LoginFlow:
                     self.web = True
                     if dual_done is True:
                         return  # 同一账户的官网授权已通过验证。
-                    fresh = True
+                    fresh = dual_done is not None
                 if self.closed.is_set():
                     return
                 show("正在验证官网授权", "正在检查该账户的官网授权")

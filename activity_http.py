@@ -7,6 +7,7 @@ from urllib.parse import urlparse
 
 import requests
 
+from activity_catalog import beijing_stamp
 
 ALLOWED_HOSTS = {"comm.aci.game.qq.com", "comm.ams.game.qq.com", "x6m5.ams.game.qq.com", "dzhu.qq.com",
                  "agw.xinyue.qq.com"}
@@ -101,20 +102,24 @@ class ActivityHttp:
         self.session = requests.Session()
         self.session.headers["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0 Safari/537.36"
         self.last_request = 0
+        self.deadline = ""
 
-    def request(self, method, url, **options):
+    def request(self, method, url, *, min_interval=2, **options):
         parsed = urlparse(url)
         if parsed.scheme != "https" or not is_allowed_activity_host(parsed.hostname):
             raise ActivityError("拒绝向非活动域名发送凭证")
-        delay = 2 - (time.monotonic() - self.last_request)
+        delay = min_interval - (time.monotonic() - self.last_request)
         if delay > 0:
             time.sleep(delay)
+        if self.deadline and beijing_stamp() > self.deadline:
+            raise ActivityError("活动已截止，未发送请求")
         self.last_request = time.monotonic()
         response = self.session.request(method, url, timeout=25, allow_redirects=False, **options)
         if response.status_code in (301, 302, 303, 307, 308):
             return response
         if response.status_code != 200:
-            raise ActivityError(f"HTTP {response.status_code}，请检查网络或稍后执行")
+            raise ActivityError(f"HTTP {response.status_code}，请检查网络或稍后执行",
+                                429 if response.status_code == 429 else None)
         if len(response.content) > 4 * 1024 * 1024:
             raise ActivityError("接口响应过大")
         return response
@@ -136,6 +141,10 @@ def run_step(summary, label, callback, quiet_success=False):
             print(f"[{label}] {status}", flush=True)
         return result
     except (ActivityError, requests.RequestException, OSError, ValueError, KeyError, TypeError, IndexError, SystemExit) as error:
+        if isinstance(error, (requests.RequestException, TimeoutError, ConnectionError)):
+            summary["network_failure"] = True
+        if isinstance(error, ActivityError) and error.code in {"429", "190001", "99999", "-9999"}:
+            summary["rate_limited"] = True
         if isinstance(error, AssistantAuthError):
             summary["auth_expired"] = True
         if isinstance(error, WebAuthError):

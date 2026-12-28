@@ -52,6 +52,19 @@ class SafeOutput:
         self.stream.flush()
 
 
+def _include_diamond(directory, summary):
+    """首页已经查询过的当天黑钻余额可以复用，授权和账户必须匹配。"""
+    from activity_assets import cached_diamond
+    from credit_diamond import _owner
+    try:
+        session = read_json(directory / "session.json")
+        value = cached_diamond(directory, _owner(session.get("uin")))
+        if value:
+            summary.setdefault("assets", {})["diamond"] = value
+    except (OSError, ValueError, AttributeError):
+        pass
+
+
 def save_summary(directory, summary, action):
     """单项执行只覆盖该项；只读检查保留上次实际执行结果。"""
     path = directory / "result.json"
@@ -61,8 +74,23 @@ def save_summary(directory, summary, action):
             previous = {}
     except (ValueError, OSError):
         previous = {}
-    run = action == "run" or action.startswith("run:")
+    run = action in ("run", "recover") or action.startswith("run:")
     completed = {item["id"] for item in summary["activities"]}
+    if action == "run" and completed:
+        summary["last_full_run"] = datetime.now().isoformat(timespec="seconds")
+    elif "last_full_run" in previous:
+        summary["last_full_run"] = previous["last_full_run"]
+    if action != "run":
+        old = previous.get("recoverable", []) if previous.get("recovery_day") == summary.get("recovery_day") else []
+        retained = set(old) - completed if run else set(old)
+        summary["recoverable"] = sorted(retained | set(summary.get("recoverable", ())))
+    errors = previous.get("service_errors", {}).copy()
+    for key in completed:
+        if not (action == "check" and key == "xinyue"):
+            errors.pop(key, None)
+    errors.update(summary.get("service_errors", {}))
+    summary["service_errors"] = errors
+    summary["completed_rewards"] = {**previous.get("completed_rewards", {}), **summary.get("completed_rewards", {})}
     if "chronicle" not in completed:
         for key in ("tasks", "tasks_updated_at", "exp_total", "level", "auth_expired"):
             if key in previous:
@@ -73,16 +101,24 @@ def save_summary(directory, summary, action):
                 if field in previous:
                     summary[field] = previous[field]
     tasks = previous.get("activity_tasks", {})
+    plans = previous.get("custom_plans", {})
     history = previous.get("history", [])
     if run and completed:
         current = summary.get("activity_tasks", {})
         tasks.update(current)
-        entry = {"at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        plans.update(summary.get("custom_plans", {}))
+        entry = {"at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "action": action,
                  "activities": summary["activities"],
                  "pending": len(summary["pending"])}
         history = [entry, *history[:29]]
-    summary.update(activity_tasks=tasks, history=history)
+    summary.update(activity_tasks=tasks, custom_plans=plans, history=history)
     write_json(path, summary, secret=True)
+    if summary.get("assets") or (run and summary.get("receipts")):
+        from desktop_overview import record_assets
+        try:
+            record_assets(directory, summary.get("assets", {}), summary.get("receipts", []) if run else ())
+        except (ValueError, OSError, TypeError, KeyError):
+            print("活动结果已保存，但资产与回执记录写入失败，请检查账户目录。勿重复提交兑换。", flush=True)
 
 
 def run_worker(directory, action):
@@ -95,17 +131,36 @@ def run_worker(directory, action):
             if action in ("login", "website"):
                 from desktop_login import run_login
                 return run_login(directory, website_only=action == "website")
+            if action in ("forum_login", "forum_login:force"):
+                from activity_forum import login_forum
+                return login_forum(directory, force=action == "forum_login:force")
+            if action == "daoju_web":
+                from activity_assets import quick_daoju
+                return quick_daoju(directory)
+            if action in ("assets", "assets:stale", "assets:login"):
+                from activity_assets import refresh_assets
+                return refresh_assets(directory, stale_only=action == "assets:stale", after_login=action == "assets:login")
+            if action.startswith("rewards:"):
+                from activity_rewards import show_rewards
+                return show_rewards(directory, action.split(":", 1)[1])
             if action == "pair":
                 from activity_chronicle import pair_local_chronicle_accounts
                 from peak_client import call
                 return pair_local_chronicle_accounts(directory.parent.parent, call)
             command, separator, single = action.partition(":")
-            if command not in ("run", "check", "details") or (separator and (not single or command != "run")):
+            if command not in ("run", "recover", "check", "details") or (separator and (not single or command != "run")):
                 raise ValueError("不支持的操作")
             from activity_runner import run_activities
-            summary = run_activities(directory, check_only=command != "run",
-                                     details_only=command == "details", only=single or None)
+            summary = run_activities(directory, check_only=command in ("details", "check"),
+                                     details_only=command == "details", only=single or None,
+                                     recovery=command == "recover")
+            if command == "recover" and not summary["activities"]:
+                return 0
+            if action == "run":
+                _include_diamond(directory, summary)
             save_summary(directory, summary, action)
+            if command in ("run", "recover"):
+                print(f"本次处理 {len(summary['activities'])} 项活动，确认 {len(summary.get('receipts', []))} 条领奖回执。")
             if action != "details" and summary.get("exp_total") is not None:
                 print(f"经验：{summary.get('exp_total')}，等级：{summary.get('level', '未知')}")
             if summary["pending"]:

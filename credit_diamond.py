@@ -606,6 +606,8 @@ def authorize_credit(parent, cell, on_done):
             state["label"].pack(padx=18, pady=8)
             tk.Button(win, text="跳过", command=lambda: cancelled.set()).pack(pady=(0, 16))
             win.protocol("WM_DELETE_WINDOW", lambda: cancelled.set())
+            win.bind("<Escape>", lambda event: cancelled.set())
+            win.grab_set()
         try:
             photo = tk.PhotoImage(data=base64.b64encode(png).decode())
             state["label"].configure(image=photo)
@@ -617,11 +619,11 @@ def authorize_credit(parent, cell, on_done):
     def work():
         try:
             nickname = str(_read(cell.directory / "session.json").get("nickname") or "")
-            print(f"信用分授权：开始等待扫码（账户 {cell.uin}）", flush=True)
+            print("信用分授权：开始等待扫码", flush=True)
             grant = _credit_login(cancelled, on_qr=lambda png: qr_images.put(png),
                                   expected_uin=cell.uin, expected_nickname=nickname)
             print("信用分授权：已取得授权" if grant else "信用分授权：未取得授权", flush=True)
-            result.put((grant, "" if grant else "信用分授权未完成，可点击该列重试。"))
+            result.put((grant, "" if grant else "信用分授权未完成，可点击“补齐授权”重试。"))
         except CreditLoginError as error:
             result.put((None, str(error)))
         except Exception:
@@ -630,7 +632,7 @@ def authorize_credit(parent, cell, on_done):
     def poll():
         if cancelled.is_set():
             close_qr()
-            on_done("")
+            on_done("已跳过信用分授权。")
             return
         while not qr_images.empty():
             png = qr_images.get_nowait()
@@ -654,3 +656,4 @@ def authorize_credit(parent, cell, on_done):
 
     threading.Thread(target=work, daemon=True).start()
     parent.after(150, poll)
+    return cancelled

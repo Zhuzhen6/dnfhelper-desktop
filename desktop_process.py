@@ -10,6 +10,10 @@ from desktop_storage import atomic_write
 def worker_log_path(directory, action):
     if action == "pair":
         return directory.parent.parent / "chronicle-pairing.log"
+    if action.partition(":")[0] in ("assets", "daoju_web"):
+        return directory / "assets.log"
+    if action == "details":
+        return directory / "details.log"
     return directory / "current.log"
 
 

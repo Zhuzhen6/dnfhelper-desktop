@@ -47,7 +47,7 @@ UA = ("Mozilla/5.0 (Linux; Android 11) AppleWebKit/537.36 (KHTML, like Gecko) "
       "GH_QQConnect GameHelper_1006/2104130004")
 
 from desktop_storage import account_directory, read_json
-from activity_http import AssistantAuthError, ensure_success
+from activity_http import ActivityError, AssistantAuthError, ensure_success
 
 SESS_FILE = str(account_directory() / "session.json")
 
@@ -108,7 +108,10 @@ def sign(method: str, path: str, params: dict) -> str:
 
 def call(method: str, path: str, extra: dict | None = None, *, session: dict | None = None) -> dict:
     params = dict(SESSION if session is None else session)
+    if params.get("roleConfirmed") is False and path.startswith(("/peak/send/", "/peak/batchSend/")):
+        raise ActivityError("未确认助手角色，已跳过礼包与兑换，请在角色管理中选择首选角色")
     params.update(extra or {})
+    params.pop("roleConfirmed", None)  # 本地角色选择状态，不能随业务参数发送。
     params["cRand"] = str(int(time.time() * 1000))
     params["tghappid"] = TGHAPPID
     params["sig"] = sign(method, path, params)
@@ -140,7 +143,7 @@ def call(method: str, path: str, extra: dict | None = None, *, session: dict | N
     if not isinstance(result, dict):
         raise ValueError("编年接口响应格式已变化")
     if any(str(result.get(key)) == "-30003" for key in ("returnCode", "result", "code")):
-        raise AssistantAuthError("助手登录已过期，请右键账户选择“QQ 扫码登录”")
+        raise AssistantAuthError("助手登录已过期，请点击“补齐授权”")
     return ensure_success(result)
 
 

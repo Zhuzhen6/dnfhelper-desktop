@@ -152,9 +152,18 @@ def show_web_login(parent, on_success, account_name=None):
                 status.set(prompt if kind == "status" and value.startswith("请用") else value)
         window.after(100, poll)
 
-    ttk.Button(window, text="取消", command=close).pack(pady=16)
+    def skip():
+        window.skipped = True
+        close()
+
+    buttons = ttk.Frame(window)
+    buttons.pack(pady=16)
+    ttk.Button(buttons, text="取消", command=close).pack(side="left")
+    if account_name:
+        ttk.Button(buttons, text="跳过本项", command=skip).pack(side="left", padx=8)
     window.protocol("WM_DELETE_WINDOW", close)
     window.bind("<Escape>", lambda event: close())
     window.grab_set()
     threading.Thread(target=work, daemon=True).start()
     window.after(100, poll)
+    return window

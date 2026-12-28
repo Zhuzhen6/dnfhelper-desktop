@@ -4,6 +4,7 @@ import time
 from urllib.parse import quote, urlsplit
 
 from activity_benefits import AUTH_ERRORS, check_result
+from activity_catalog import custom_activity_catalog
 from activity_http import (ActivityError, WebAuthError, ensure_success, has_web_grant,
                            parse_json, require_cookie_identity, run_step)
 from qq_connect import compute_gtk
@@ -14,6 +15,10 @@ def _step_scope(step):
     if step["kind"] == "ams" and step["serviceType"] == "djc":
         return "daoju"
     return "web"
+
+
+def required_scopes(rule):
+    return tuple(dict.fromkeys(_step_scope(step) for step in rule["steps"] if step.get("enabled", True)))
 
 
 def _origin(url):
@@ -37,10 +42,10 @@ class CustomActivity:
         if scope == "daoju":
             cookie = self.config.get("daoju_cookie") or ""
             if not cookie:
-                raise ActivityError("请在活动配置中点击“道聚城授权”")
+                raise ActivityError("请点击“补齐授权”完成道聚城授权")
             values = require_cookie_identity(cookie, self.session["uin"])
             if not values.get("uin") or not values.get("skey"):
-                raise ActivityError("请在活动配置中点击“道聚城授权”，用同一 QQ 扫码")
+                raise ActivityError("请点击“补齐授权”，用同一 QQ 完成道聚城授权")
             return cookie, values
         cookie = self.config.get("web_cookie") or ""
         if not cookie:
@@ -112,7 +117,7 @@ class CustomActivity:
             response = self.http.json("POST", step["endpoint"], data=payload, headers=headers)
         except ActivityError as error:
             if error.code == "101":
-                raise WebAuthError("网页登录授权已失效，请在活动配置中扫码授权后重试", error.code) from error
+                raise WebAuthError("网页登录授权已失效，请点击“补齐授权”更新官网授权后重试", error.code) from error
             raise
         data = response.get("jData")
         if data is None and isinstance(response.get("details"), dict):
@@ -182,6 +187,9 @@ class CustomActivity:
         return web_cookie_header(cookie, values)
 
     def claim(self, step, secrets):
+        # 前序活动或上一步执行期间可能已跨过截止时间。
+        if not custom_activity_catalog(rules={self.rule["id"]: self.rule}):
+            raise ActivityError("自定义活动未开始或已截止，已停止后续步骤")
         try:
             return self.execute(step)
         except ActivityError as error:
@@ -192,7 +200,7 @@ class CustomActivity:
             if error.code in AUTH_ERRORS or "no g_tk" in message:
                 if isinstance(error, WebAuthError):
                     raise error
-                raise ActivityError("活动授权已失效或未通过，请在活动配置中重新扫码授权") from error
+                raise ActivityError("活动授权已失效或未通过，请点击“补齐授权”") from error
             if error.code in {"429", "190001", "99999", "-9999"}:
                 raise ActivityError(message, error.code) from error
             if any(word in message for word in ("已领取", "已签到", "已经签到", "已经领取", "今日已")):
@@ -205,15 +213,7 @@ class CustomActivity:
 
 def run_custom(http, rule, session, config, summary, check_only):
     activity = CustomActivity(http, rule, session, config, summary)
-    scopes = []
-    for step in rule["steps"]:
-        if step.get("enabled", True):
-            scope = _step_scope(step)
-            if scope not in scopes:
-                scopes.append(scope)
-    cookies = {}
-    for scope in scopes:
-        cookies[scope] = activity.cookie_for(scope)
+    cookies = {scope: activity.cookie_for(scope) for scope in required_scopes(rule)}
     if check_only:
         print("已检查自定义活动的本地授权，未发起领奖。", flush=True)
         return

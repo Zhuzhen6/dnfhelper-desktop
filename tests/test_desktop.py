@@ -12,7 +12,7 @@ from activity_binding import default_role
 from activity_catalog import available_activities, ACTIVITIES, WEB_ACTIVITIES
 from activity_config import load_config, save_config, save_account_authorization, validate_config
 from activity_http import ActivityError, WebAuthError, has_web_grant, web_cookie_header
-from activity_ide import ARENA_TASKS, WEGAME_REWARDS, IDE_ACTIVITIES, IdeActivity, visit_guide
+from activity_ide import IDE_ACTIVITIES, IdeActivity, visit_guide
 from activity_login import check_website, existing_account, verify_website, website_status
 from desktop_login import LoginFlow, sync_website
 from dual_login import PT4_ENDPOINTS, TARGETS, pt4_hydrate, website_cookie_from_session
@@ -49,15 +49,12 @@ class DesktopTests(TestCase):
         write_json(self.directory / "activity_settings.json",
                    {"enabled": ["recall", "landing"], "lottery": True, "web_cookie": self.cookie})
         upgraded = load_config(self.directory)
-        self.assertEqual(set(upgraded["enabled"]), set(available_activities()) - {"daoju"})
-        self.assertFalse(upgraded["lottery"])
+        self.assertEqual(set(upgraded["enabled"]), set(available_activities()))
+        self.assertTrue(upgraded["lottery"])
         for enabled in [["invalid"], ["guide26", "guide26"], [{}]]:
             with self.assertRaises(ValueError):
                 validate_config({"enabled": enabled})
-        self.assertNotIn("wegame26", available_activities(datetime(2026, 12, 1, 9, 59)))
-        self.assertIn("wegame26", available_activities(datetime(2026, 12, 23, 15, 59, 59, tzinfo=timezone.utc)))
-        self.assertNotIn("wegame26", available_activities(datetime(2026, 12, 23, 16, tzinfo=timezone.utc)))
-        self.assertIn("festival26", available_activities(datetime(2027, 1, 6, 18)))
+        self.assertIn("festival26", available_activities(datetime(2027, 1, 6, 10, tzinfo=timezone.utc)))
         self.assertNotIn("festival26", available_activities(datetime(2027, 1, 6, 18, 0, 1)))
 
     def test_repeat_login_keeps_account_settings(self):
@@ -348,37 +345,6 @@ class DesktopTests(TestCase):
         self.assertIn("共 1 项待处理", log)
         self.assertEqual(self.result()["history"][0]["pending"], 1)
 
-    def test_wegame_team_only_gates_team_coins(self):
-        for size in (0, 2, 3):
-            activity = self.activity("wegame26", True)
-            holds = {key: {"iUsedNum": 0} for _, _, key in WEGAME_REWARDS}
-            holds.update(hold_daily_lottery={"iLeftNum": 1}, hold_daily_shareFlag={"iUsedNum": "0"})
-            activity.call = Mock(side_effect=lambda flow: {"643228": {"jHolds": holds},
-                                                          "644085": {"teamList": [{}] * size}}.get(flow, {}))
-            activity.run(activity.summary, False)
-            calls = [c.args[0] for c in activity.call.call_args_list]
-            self.assertEqual(calls, ["643228", "643238", "644085"] +
-                             (["643440", "643441", "643442", "643443", "643444"] if size == 3 else []) +
-                             ["643245"])
-            self.assertEqual(len(activity.summary["pending"]), 1)
-            self.assertIn("分享" if size == 3 else "3 人", activity.summary["pending"][0])
-
-    def test_wegame_claims_existing_share_without_sending_one(self):
-        activity = self.activity("wegame26")
-        holds = {key: {"iUsedNum": 1} for _, _, key in WEGAME_REWARDS}
-        holds.update(hold_daily_shareCopy={"iUsedNum": 0}, hold_daily_shareFlag={"iUsedNum": "1"})
-        activity.call = Mock(side_effect=[{"jHolds": holds}, {"teamList": [{}] * 3}, {}])
-        activity.run(activity.summary, False)
-        self.assertEqual([c.args[0] for c in activity.call.call_args_list], ["643228", "644085", "643445"])
-        self.assertFalse(activity.summary["pending"])
-
-    def test_wegame_no_unnecessary_team_lookup_or_share(self):
-        activity = self.activity("wegame26")
-        holds = {key: {"iUsedNum": 1} for _, _, key in WEGAME_REWARDS}
-        activity.call = Mock(return_value={"jHolds": holds})
-        activity.run(activity.summary, False)
-        activity.call.assert_called_once_with("643228")
-
     def test_guide_rejects_redirect_or_unexpected_page(self):
         for code, content in ((302, b"/cp/a20260107guide/"), (200, b"login")):
             with patch("activity_ide.requests.get", return_value=Mock(status_code=code, content=content)) as get:
@@ -395,7 +361,7 @@ class DesktopTests(TestCase):
                 if flow == "646565":
                     status = "to_complete" if activity.call.call_count == 1 else confirmed
                     return {"result": {**state, "recoveryList": [{"sTaskKey": "recovery2", "sStatus": status}]}}
-                return {}
+                return {"iRet": 0}
             activity.call = Mock(side_effect=response)
             with patch("activity_ide.visit_guide") as visit:
                 activity.run(activity.summary, False)
@@ -409,7 +375,7 @@ class DesktopTests(TestCase):
         state = {"sGreetingStatus": "claimed", "sDailyAbyssStatus": "claimed", "cumulativeList": [],
                  "recoveryList": [{"sTaskKey": "recovery2", "sStatus": "to_complete"},
                                   {"sTaskKey": "recovery1", "sStatus": "claimable"}]}
-        activity.call = Mock(return_value={"result": state})
+        activity.call = Mock(side_effect=[{"result": state}, {"iRet": 0}])
         with patch("activity_ide.visit_guide", side_effect=ActivityError("访问失败")):
             activity.run(activity.summary, False)
         self.assertEqual([c.args[0] for c in activity.call.call_args_list], ["646565", "646569"])
@@ -430,6 +396,57 @@ class DesktopTests(TestCase):
         self.assertIn("网页", page)
         self.assertIn("助手资讯", news)
         self.assertIn("2003", news)
+        self.assertIn("同一 QQ", news)
+
+    def test_festival_news_checks_both_unclaimed_states_once_and_preserves_other_rewards(self):
+        for status in ("to_complete", "claimable"):
+            with self.subTest(status=status):
+                activity = self.activity("festival26")
+                state = {"sGreetingStatus": "claimed", "sDailyAbyssStatus": "claimed",
+                         "recoveryList": [{"sTaskKey": "recovery1", "sStatus": status}],
+                         "cumulativeList": [{"sStatus": "claimable"}]}
+                activity.call = Mock(side_effect=[{"result": state}, ActivityError("条件未达成", 2003), {}])
+                activity.run(activity.summary, False)
+                self.assertEqual([c.args[0] for c in activity.call.call_args_list], ["646565", "646569", "646571"])
+                activity.call.assert_any_call("646569", sTaskKey="recovery1")
+                self.assertEqual(len(activity.summary["pending"]), 1)
+                self.assertIn("2003", activity.summary["pending"][0])
+
+    def test_festival_news_ambiguous_result_rechecks_without_resubmitting(self):
+        for error, verified in ((requests.Timeout(), True), ({}, False), (ActivityError("响应错误"), False)):
+            with self.subTest(error=error):
+                activity = self.activity("festival26", True)
+                state = {"sGreetingStatus": "claimed", "sDailyAbyssStatus": "claimed", "iLotteryChance": 0,
+                         "recoveryList": [{"sTaskKey": "recovery1", "sStatus": "claimable"}],
+                         "cumulativeList": [{"sStatus": "claimable"}]}
+                updated = {**state, "recoveryList": [{"sTaskKey": "recovery1",
+                                                      "sStatus": "claimed" if verified else "claimable"}]}
+                activity.call = Mock(side_effect=[{"result": state}, error, {"result": updated}, {}])
+                activity.run(activity.summary, False)
+                self.assertEqual([c.args[0] for c in activity.call.call_args_list],
+                                 ["646565", "646569", "646565", "646571"])
+                self.assertEqual(bool(activity.summary["pending"]), not verified)
+
+    def test_festival_news_already_claimed_or_missing_never_submits(self):
+        for status in ("claimed", "unknown", None):
+            activity = self.activity("festival26")
+            state = {"sGreetingStatus": "claimed", "sDailyAbyssStatus": "claimed", "cumulativeList": [],
+                     "recoveryList": [{"sTaskKey": "recovery1", "sStatus": status}] if status else []}
+            activity.call = Mock(return_value={"result": state})
+            activity.run(activity.summary, False)
+            activity.call.assert_called_once_with("646565")
+
+    def test_festival_news_timeout_and_failed_recheck_keeps_milestones(self):
+        activity = self.activity("festival26")
+        state = {"sGreetingStatus": "claimed", "sDailyAbyssStatus": "claimed",
+                 "recoveryList": [{"sTaskKey": "recovery1", "sStatus": "to_complete"}],
+                 "cumulativeList": [{"sStatus": "claimable"}]}
+        activity.call = Mock(side_effect=[{"result": state}, requests.Timeout(), requests.Timeout(), {}])
+        activity.run(activity.summary, False)
+        self.assertEqual([c.args[0] for c in activity.call.call_args_list],
+                         ["646565", "646569", "646565", "646571"])
+        self.assertEqual(len(activity.summary["pending"]), 1)
+        self.assertIn("未重复提交", activity.summary["pending"][0])
 
     def test_festival_auth_failure_stops_before_public_visit(self):
         activity = self.activity("festival26", True)
@@ -442,62 +459,16 @@ class DesktopTests(TestCase):
         self.assertEqual(activity.call.call_count, 2)
         self.assertTrue(activity.summary["web_auth_expired"])
 
-    def test_arena_daily_requires_login_but_weekly_remains_independent(self):
-        activity = self.activity("arena26")
-        holds = {key: {"iUsedNum": 0} for _, _, key in ARENA_TASKS}
-        holds.update({k: {"iLeftNum": 0} for k in ("week_wtask_dedup", "week_wtask3", "week_wtask4")})
-        holds["total_all_reward_4"] = {"iUsedNum": 1}
-        def response(flow):
-            if flow == "641388":
-                raise ActivityError("抱歉，您今天尚未登录游戏！", 8001)
-            return {"jHolds": holds, "totalUexp": 0}
-        activity.call = Mock(side_effect=response)
-        with patch("activity_ide.beijing_now", return_value=datetime(2026, 12, 18)):
-            activity.run(activity.summary, False)
-        self.assertEqual([c.args[0] for c in activity.call.call_args_list],
-                         ["640157", "641388", "641400", "641404", "640157"])
-        self.assertEqual(len(activity.summary["pending"]), 1)
-
-    def test_wegame_claims_only_remaining(self):
-        for lottery in (False, True):
-            activity = self.activity("wegame26", lottery)
-            holds = {key: {"iUsedNum": 1} for _, _, key in WEGAME_REWARDS}
-            holds["hold_daily_loginCoin"] = {"iUsedNum": 0}
-            holds["hold_daily_lottery"] = {"iLeftNum": 1}
-            activity.call = Mock(return_value={"jHolds": holds, "teamList": [{}, {}, {}]})
-            activity.run(activity.summary, False)
-            calls = [c.args[0] for c in activity.call.call_args_list]
-            self.assertEqual(calls, ["643228", "644085", "643440"] + (["643245"] if lottery else []))
-
     def test_festival(self):
         activity = self.activity("festival26", True)
         state = {"sGreetingStatus": "claimed", "sDailyAbyssStatus": "claimable",
                  "iLotteryChance": 1, "recoveryList": [{"sTaskKey": "recovery1", "sStatus": "to_complete"}],
                  "cumulativeList": [{"sStatus": "claimed"}, {"sStatus": "claimable"}]}
-        activity.call = Mock(return_value={"result": state})
+        activity.call = Mock(side_effect=lambda flow, **kw: {"result": state} if flow == "646565" else {"iRet": 0})
         activity.run(activity.summary, False)
         self.assertEqual([c.args[0] for c in activity.call.call_args_list],
-                         ["646565", "646567", "646565", "646568", "646565", "646571"])
+                         ["646565", "646567", "646569", "646565", "646568", "646565", "646571"])
         activity.call.assert_called_with("646571", sLevelKey="6")
-
-    def test_arena_weeks_and_levels(self):
-        holds = {key: {"iUsedNum": 1} for _, _, key in ARENA_TASKS}
-        for key in ("week_wtask_dedup", "week_wtask3", "week_wtask4"):
-            holds[key] = {"iLeftNum": 0}
-        holds.update({f"total_lv_{n}": {"iUsedNum": n != 11} for n in range(1, 22)})
-        holds.update(total_all_reward_4={"iUsedNum": 0}, total_rank_reward={"iUsedNum": 0})
-        for day in (18, 21, 25):
-            activity = self.activity("arena26")
-            activity.call = Mock(return_value={"jHolds": holds, "totalUexp": 21000, "teamList": [{}, {}]})
-            with patch("activity_ide.beijing_now", return_value=datetime(2026, 12, day)):
-                activity.run(activity.summary, False)
-            calls = [c.args[0] for c in activity.call.call_args_list]
-            self.assertEqual("641383" in calls, day == 18)
-            if day == 18:
-                activity.call.assert_any_call("641383", rewardId="4")
-            self.assertEqual("641385" in calls, day == 25)
-            activity.call.assert_called_with("645858", rewardId="11")
-            self.assertNotIn("645861", calls)
 
     def test_single_and_history(self):
         save_config(self.directory, {"enabled": ["guide26", "phone"], "web_cookie": self.cookie})
@@ -537,6 +508,24 @@ class DesktopTests(TestCase):
         self.assertEqual(activity.check_role(False), ("88", "321"))
         activity.http.request.assert_not_called()
         self.assertEqual(activity.http.json.call_count, 2)
+
+    def test_role_selection_respects_explicit_main_flag(self):
+        from login_new_account import select_role
+        first = {"isMainRole": "0"}
+        main = {"isMainRole": "1"}
+        self.assertEqual(select_role([first, main]), (main, True))
+        self.assertEqual(select_role([first]), (first, True))
+        self.assertEqual(select_role([first, {}]), (first, False))
+        self.assertEqual(select_role([main, {"isMainRole": True}]), (main, False))
+
+    def test_ambiguous_assistant_role_or_renamed_character_prevents_first_bind(self):
+        for update in ({"roleConfirmed": False}, {"roleName": "Other"}):
+            activity = self.new_activity()
+            activity.session.update(update)
+            activity.http.json.return_value = {"jData": {"bindarea": None}}
+            with self.assertRaises(ActivityError):
+                activity.check_role(False)
+            self.assertEqual(activity.http.json.call_count, 2)
 
     def test_auto_bind_uses_server_and_original_id_then_verifies(self):
         activity = self.new_activity()
@@ -579,7 +568,8 @@ class DesktopTests(TestCase):
         with patch("activity_catalog.beijing_now", return_value=datetime(2026, 12, 18)):
             self.assertEqual(load_config(self.directory)["enabled"], ["chronicle"])
             save_account_authorization(self.directory, self.cookie)
-            self.assertEqual(set(load_config(self.directory)["enabled"]), set(ACTIVITIES) - {"daoju"})
+            self.assertEqual(set(load_config(self.directory)["enabled"]), set(ACTIVITIES))
+            self.assertTrue(load_config(self.directory)["lottery"])
 
     def test_full_web_run_skips_broken_activity_then_claims(self):
         save_config(self.directory, {"web_cookie": self.cookie, "enabled": ["phone", "guide26"]})
