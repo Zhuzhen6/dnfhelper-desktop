@@ -164,7 +164,8 @@ class AccountDetails:
                     group = self.tasks.insert("", "end", text=values[0], open=expanded.get(values[0], True),
                                               tags=("activity",), values=("", "", "", ""))
                     continue
-                tag = "done" if status in ("已领取", "完成") else "pending" if status in ("待领取", "待处理") else "unfinished"
+                tag = ("done" if status in ("已领取", "完成") else
+                       "pending" if status in ("待领取", "待处理", "待点赞", "待分享", "待核对") else "unfinished")
                 self.tasks.insert(group, "end", text=values[0], tags=(tag,), values=values[1:])
         except (OSError, ValueError):
             self.note.set("活动配置读取失败，请重新保存活动配置。")

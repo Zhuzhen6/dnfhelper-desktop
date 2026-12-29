@@ -243,6 +243,9 @@ def configure_plan(root, directory, key, item, session, role, on_save):
 
 
 def show_rewards(directory, key):
+    if key == "jianbao26":
+        from desktop_jianbao_shop import show_stone_shop
+        return show_stone_shop(directory)
     if key not in SLOTS:
         raise ActivityError("未识别的兑换活动")
     config = load_config(directory)

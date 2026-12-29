@@ -47,18 +47,28 @@ def _expiry(value):
     return value if value == "未开通" else date.fromisoformat(value[:10]).isoformat()
 
 
-def cached_diamond(directory, owner):
+def _cached_service(directory, owner, kind):
     """只复用首页已确认属于同一 QQ、北京时间当天的查询结果。"""
+    _, _, filename, field = credit_diamond.SERVICES[kind]
     try:
-        data = read_json(directory / credit_diamond.DIAMOND_RESULT_FILE)
+        data = read_json(directory / filename)
         if not owner or credit_diamond._owner(data["uin"]) != owner:
             return None
         updated = datetime.fromtimestamp(data["updated_at"], BEIJING)
         if updated.date().isoformat() == beijing_stamp()[:10]:
-            return _expiry(data["expire"])
+            return _expiry(data[field]) if kind == "diamond" else data[field]
     except (OSError, ValueError, TypeError, KeyError, OverflowError):
         pass
     return None
+
+
+def cached_credit(directory, uin):
+    value = str(_cached_service(directory, credit_diamond._owner(uin), "credit"))
+    return int(value) if value.isascii() and value.isdigit() and len(value) <= 4 else None
+
+
+def cached_diamond(directory, owner):
+    return _cached_service(directory, owner, "diamond")
 
 
 def _diamond(directory, owner):

@@ -20,7 +20,8 @@ from desktop_details import AccountDetails, read_account_snapshot, snapshot_sign
 from activity_dialog import show_activity_dialog
 from activity_config import load_config
 from activity_login import existing_account, website_status
-from activity_catalog import available_all_activities, beijing_now
+from activity_catalog import available_activities, available_all_activities, beijing_now
+from activity_start import MAINTENANCE
 from activity_chronicle import current_partner_status, read_partner_status
 from desktop_process import launch_worker, worker_log_path
 from credit_diamond import AccountQueries, SERVICES
@@ -417,6 +418,13 @@ class DesktopApp:
         menu.add_command(label="一键补领", command=lambda: self.run_account_menu_action(identifier, "recover"))
         menu.add_command(label="刷新资产", command=lambda: self.run_account_menu_action(identifier, "assets"))
         menu.add_command(label="执行记录", command=lambda: self.run_account_menu_action(identifier, "history"))
+        if "jianbao26" in available_activities():
+            if "jianbao26" in enabled:
+                from desktop_jianbao_share import needs_like
+                result = self.account_snapshots[identifier][2]
+                if needs_like(result):
+                    menu.add_command(label="鉴宝点赞…", command=lambda: self.run_account_menu_action(identifier, "like"))
+            menu.add_command(label="灵石兑换", command=lambda: self.run_account_menu_action(identifier, "rewards:jianbao26"))
         menu.add_separator()
         for label, action in (("补齐授权", "authorize"), ("授权与奖励", "rewards_settings"),
                               ("角色管理", "roles"), ("备注与定时", "edit")):
@@ -439,6 +447,22 @@ class DesktopApp:
             from desktop_details import show_history
             show_history(self.root, account, self.account_path(account))
             return
+        if action == "like":
+            from desktop_jianbao_share import show_like_steps
+            if self.is_busy(account) or self.updating:
+                self.log(f"{account['name']}：请等当前任务结束再打开鉴宝点赞。")
+                return
+            directory = self.account_path(account)
+            session, result = read_account_snapshot(directory)
+            try:
+                settings = load_config(directory)
+            except (OSError, ValueError):
+                self.log("无法读取鉴宝配置，请重新保存活动配置。")
+                return
+            if not show_like_steps(self.root, session, result, settings,
+                                   lambda: self.run_account_menu_action(identifier, "run:jianbao26:collect")):
+                self.log("鉴宝进度已变化，请单独执行鉴宝核对今日任务。")
+            return
         if action == "rewards_settings":
             self.account_rewards(account)
             return
@@ -453,7 +477,7 @@ class DesktopApp:
             show_roles(self.root, self.account_path(account), account["name"], self.refresh)
             return
         self.tree.selection_set(identifier)
-        if action in ("run", "login", "website", "assets", "recover") or action.startswith("run:"):
+        if action in ("run", "login", "website", "assets", "recover") or action.startswith(("run:", "rewards:")):
             self.enqueue(account, action)
             return
         commands = {"edit": self.edit_account,
@@ -729,7 +753,7 @@ class DesktopApp:
         if action == "assets" and self.assets_refreshing(account["id"]):
             self.log(f"{account['name']}：正在刷新资产，请勿重复点击。")
             return
-        if action in ("login", "website", "run", "recover", "assets") or action.startswith("run:"):
+        if action in ("login", "website", "run", "recover", "assets", "start_tasks") or action.startswith(("run:", "rewards:")):
             # 用户操作优先于排队中的只读刷新，已开始的刷新结束后再执行一次。
             self.queue = deque((a, op) for a, op in self.queue if a != account or op not in PASSIVE)
             running_check = self.current and self.current[0] == account and self.current[1] in PASSIVE
@@ -737,8 +761,9 @@ class DesktopApp:
             if not self.is_pairing() and running_check and not pending:
                 self.background_reads.pop((account["id"], action), None)
                 self.queue.append((account, action))
-                next_step = {"website": "打开官网授权", "login": "打开助手登录",
-                             "assets": "刷新资产", "recover": "复查补领"}.get(action, "自动领奖")
+                next_step = {"website": "打开官网授权", "login": "打开助手登录", "rewards:jianbao26": "打开灵石兑换",
+                             "assets": "刷新资产", "recover": "复查补领",
+                             "start_tasks": "查看 START 任务"}.get(action, "自动领奖")
                 self.log(f"{account['name']}：检查完成后{next_step}")
                 return
         if self.is_busy(account):
@@ -808,7 +833,7 @@ class DesktopApp:
             elif action != "details":
                 states = {"login": "等待扫码", "website": "官网授权中", "run": "领奖中", "check": "检查中",
                           "forum_login": "论坛登录中", "daoju_web": "快捷查聚豆", "rewards": "查看奖励",
-                          "recover": "复查待领取项", "assets": "刷新资产"}
+                          "recover": "复查待领取项", "assets": "刷新资产", "start_tasks": "查看 START 任务"}
                 self.statuses[account["id"]] = states[action.partition(":")[0]]
                 self.log(f"{account['name']}：{self.statuses[account['id']]}")
         except OSError as error:
@@ -886,7 +911,8 @@ class DesktopApp:
             if self.process:
                 self.read_output()
                 code = self.process.poll()
-                limit = 600 if self.current[1].partition(":")[0] in ("login", "website", "forum_login", "daoju_web") else 7200
+                interactive = ("login", "website", "forum_login", "daoju_web", "start_tasks")
+                limit = 600 if self.current[1].partition(":")[0] in interactive else 7200
                 if code is None and time.monotonic() - self.started > limit:
                     self.log("执行超时，正在停止；可检查网络后重新执行")
                     self.stop()
@@ -894,6 +920,8 @@ class DesktopApp:
                     self.read_output()
                     account, action = self.current
                     status = ("已停止，部分任务可能已完成" if self.cancelled else
+                              {0: "已查看 START 任务页", 4: "已关闭 START 页面", MAINTENANCE: "START 维护中"}.get(
+                                  code, "START 查看失败，请查看日志") if action == "start_tasks" else
                               "资产已刷新" if action.startswith("assets") and code == 0 else
                               "部分资产待处理，请查看日志" if action.startswith("assets") and code == 1 else
                               "资产刷新失败，请查看日志" if action.startswith("assets") else
@@ -906,11 +934,16 @@ class DesktopApp:
                               "完成" if code == 0 else
                               "有待处理项目，请查看日志" if code == 1 and action != "login" else
                               "失败，请查看日志或重新登录")
-                    if action.partition(":")[0] in ("run", "details", "check", "recover") and code == 1 and not self.cancelled:
+                    check_login = code == 1 and action.partition(":")[0] in ("run", "details", "check", "recover")
+                    single_jianbao = code == 0 and action in ("run:jianbao26", "run:jianbao26:collect")
+                    if not self.cancelled and (check_login or single_jianbao):
                         try:
-                            result = read_json(self.account_path(account) / "result.json")
-                            if result.get("auth_expired"):
-                                status = "登录已过期，请扫码更新"
+                            match read_json(self.account_path(account) / "result.json"):
+                                case {"auth_expired": expired} if check_login and expired:
+                                    status = "登录已过期，请扫码更新"
+                                case {"activities": [{"id": "jianbao26", "status": str(progress)}]} if single_jianbao:
+                                    if progress.startswith("待"):
+                                        status = progress
                         except (OSError, ValueError):
                             pass
                     if action == "pair":

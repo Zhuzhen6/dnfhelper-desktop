@@ -1,16 +1,25 @@
 """编年史搭档绑定、任务与等级奖励。"""
 import re
+from calendar import monthrange
 
 import requests
 
 from activity_catalog import beijing_now
 from activity_config import load_config
 from activity_http import ActivityError, AssistantAuthError, ensure_success, run_step
-from desktop_storage import read_json, write_json
+from desktop_storage import account_directory, read_json, write_json
 from desktop_tasks import OBSOLETE_TOPIC_TASK_ID, normalize_tasks
 
 
 PARTNER_STATUS_FILE = "chronicle_partner.json"
+MONTHLY_STATUS_FILE = "chronicle_monthly.json"
+MONTHLY_LABEL = "编年月累签头像框"
+
+
+def _receipt_conflict(reply):
+    message = " ".join(str(reply.get(k, "")) for k in ("msg", "message", "returnMsg", "sMsg"))
+    return any(word in message for word in ("已领", "已经领", "领取过", "重复", "没有可领", "无可领",
+                                            "未领", "未完成", "未达", "失败", "异常", "错误"))
 
 
 def record_chronicle_receipt(summary, label, reply, *, task=False, batch=False):
@@ -21,9 +30,7 @@ def record_chronicle_receipt(summary, label, reply, *, task=False, batch=False):
         ensure_success(reply)
     except ActivityError:
         return
-    message = " ".join(str(reply.get(k, "")) for k in ("msg", "message", "returnMsg", "sMsg"))
-    if any(word in message for word in ("已领", "已经领", "领取过", "重复", "没有可领", "无可领",
-                                         "未领", "未完成", "未达", "失败", "异常", "错误")):
+    if _receipt_conflict(reply):
         return
     if task:
         # doactionincrexp 未达标时同样会返回成功码，data 为 0。
@@ -341,6 +348,111 @@ def run_chronicle_recovery(summary):
     refresh_assets()
 
 
+def _monthly_data(call, path, expected):
+    try:
+        reply = call("POST", path)
+        if isinstance(reply, dict):
+            ensure_success(reply)
+    except AssistantAuthError:
+        raise
+    except ActivityError as error:
+        raise ActivityError("累签请求未成功，请在助手核对", error.code) from error
+    if (not isinstance(reply, dict) or str(reply.get("returnCode")) != "0" or str(reply.get("result")) != "0"
+            or not isinstance(reply.get("data"), expected) or _receipt_conflict(reply)):
+        raise ActivityError("累签结果未确认，请在助手核对")
+    return reply["data"]
+
+
+def _monthly_progress(data, today):
+    days = str(data.get("signInDays"))
+    rewards = data.get("signRewards")
+    if not days.isdecimal() or int(days) > today.day or not isinstance(rewards, list) or not rewards:
+        raise ActivityError("本月签到进度不明，已跳过领取")
+    last_day = monthrange(today.year, today.month)[1]
+    tiers = {}
+    for row in rewards:
+        if not isinstance(row, dict):
+            raise ActivityError("累签奖励档位不明，已跳过领取")
+        kind, name = str(row.get("iDayType")), row.get("sAvatarName")
+        threshold = str(last_day if kind == "2" else row.get("iDays"))
+        if (kind not in ("1", "2") or not threshold.isdecimal() or not 1 <= int(threshold) <= last_day
+                or not isinstance(name, str) or not re.fullmatch(r"[\w· -]{1,48}", name)
+                or not name.strip() or name in tiers):
+            raise ActivityError("累签奖励档位不明，已跳过领取")
+        tiers[name] = int(threshold)
+    return int(days), sorted(name for name, threshold in tiers.items() if int(days) >= threshold)
+
+
+def _monthly_state(path, month, user_id):
+    identity = {"month": month, "user_id": str(user_id)}
+    try:
+        state = read_json(path)
+    except FileNotFoundError:
+        return identity
+    except ValueError as error:
+        raise ActivityError("本月累签记录异常，请在助手核对") from error
+    if (not isinstance(state, dict) or not isinstance(state.get("received", []), list)
+            or any(not isinstance(name, str) for name in state.get("received", []))):
+        raise ActivityError("本月累签记录异常，请在助手核对")
+    return state if all(state.get(k) == v for k, v in identity.items()) else identity
+
+
+def run_chronicle_monthly(summary, check_only):
+    """按当月配置领取头像框。进度不包含领取状态，只记录发奖回执中的名称。"""
+    import peak_client as pc
+
+    if summary.get("auth_expired") or summary.get("rate_limited"):
+        return
+
+    def collect():
+        today = beijing_now().date()
+        progress = _monthly_data(pc.call, "/yoyo/getgradesignindays", dict)
+        days, eligible = _monthly_progress(progress, today)
+        prefix = f"已签 {days} 天"
+        if check_only or not eligible:
+            return prefix + (f" · 达标 {len(eligible)} 档" if eligible else " · 未达标")
+
+        path = account_directory() / MONTHLY_STATUS_FILE
+        state = _monthly_state(path, today.strftime("%Y-%m"), pc.SESSION["userId"])
+        received = set(state.get("received", ()))
+        if received.issuperset(eligible):
+            return prefix + " · 已领取"
+        if state.get("attempted") == today.isoformat() and state.get("tiers") == eligible:
+            return prefix + " · 今日已提交"
+        if beijing_now().date() != today:
+            raise ActivityError("北京时间已跨天，请重新核对累签进度")
+        # 领取没有逐档参数。先记下本次档位，响应丢失时当天不重发，新增档位仍可领取。
+        state.update(attempted=today.isoformat(), tiers=eligible)
+        write_json(path, state, secret=True)
+        try:
+            rewards = _monthly_data(pc.call, "/yoyo/dnf/signcumulativereward", list)
+        except AssistantAuthError:
+            # 明确拒绝登录时没有发奖，更新授权后允许当天继续。
+            state.pop("attempted")
+            write_json(path, state, secret=True)
+            raise
+        if not rewards:
+            return prefix + " · 无新增奖励"
+        names = set()
+        for reward in rewards:
+            name = reward.get("sAvatarName") if isinstance(reward, dict) else None
+            if name not in eligible or _receipt_conflict(reward):
+                raise ActivityError("头像框回执与本月档位不符，请在助手核对")
+            names.add(name)
+        new = sorted(names - received)
+        if not new:
+            return prefix + " · 无新增奖励"
+        summary.setdefault("receipts", []).extend(f"{MONTHLY_LABEL} · {name}" for name in new)
+        state["received"] = sorted(received | names)
+        write_json(path, state, secret=True)
+        return prefix + f" · 新领 {len(new)} 个"
+
+    status = run_step(summary, MONTHLY_LABEL, collect, quiet_success=True)
+    if status:
+        summary["actions"][-1]["result"] = status
+        print(f"[{MONTHLY_LABEL}] {status}", flush=True)
+
+
 def run_chronicle_extras(summary, check_only):
     import peak_client as pc
     import daily
@@ -376,3 +488,5 @@ def run_chronicle_extras(summary, check_only):
                 label = f"搭档礼包 {gift.get('giftName') or gift['sLbCode']}"
                 result = run_step(summary, label, lambda: _send_basic(call, gift, mold))
                 record_chronicle_receipt(summary, label, result)
+
+    run_chronicle_monthly(summary, check_only)

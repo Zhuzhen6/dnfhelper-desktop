@@ -12,7 +12,7 @@ from datetime import datetime
 from hashlib import sha256
 
 
-RECOVERY_KEYS = {"chronicle", "phone", "festival26", "guide26", "dxl26", "daoju", "xinyue"}
+RECOVERY_KEYS = {"chronicle", "phone", "festival26", "guide26", "dxl26", "jianbao26", "daoju", "xinyue"}
 SERVICE_AUTH = {
     "daoju": ("道聚城授权", "缺少 uin", "跳转至登录页"),
     "forum": ("论坛登录失效", "重新登录论坛", "并确认身份", "该论坛昵称已关联其他本机账户"),
@@ -37,6 +37,9 @@ def _recover(key, http, url, session, config, summary, directory):
     if key == "chronicle":
         from activity_chronicle import run_chronicle_recovery
         run_chronicle_recovery(summary)
+    elif key == "jianbao26":
+        from activity_jianbao import run_jianbao
+        run_jianbao(http, session, summary, check_only=False, draw=False, recovery=True)
     elif key == "daoju":
         from activity_daoju import run_daoju_recovery
         run_daoju_recovery(http, session, config, summary)
@@ -53,7 +56,7 @@ def _recover(key, http, url, session, config, summary, directory):
 def _can_follow_up(key, summary, pending):
     if summary.get("rate_limited") or summary.get("auth_expired"):
         return False
-    if key not in ("chronicle", "daoju") and summary.get("web_auth_expired"):
+    if key in WEB_ACTIVITIES and key != "daoju" and summary.get("web_auth_expired"):
         return False
     return not any(word in message for message in pending for word in
                    ("频繁", "限流", "HTTP 429", "人数过多", "授权失效", "扫码", "维护", "登录失效"))
@@ -62,6 +65,9 @@ def _can_follow_up(key, summary, pending):
 def _needs_recovery(key, summary, pending):
     if key not in RECOVERY_KEYS or not _can_follow_up(key, summary, pending):
         return False
+    if key == "jianbao26":
+        # 只复查已确认可补的任务或累计奖励，不因网络异常重试。
+        return summary.get("needs_recovery") is True
     if summary.get("network_failure") and key != "xinyue":
         # 复查时先查实时状态。心悦仅允许已确认运镖条件不足的任务进入复查。
         return True
@@ -92,7 +98,10 @@ def _auto_rewards(directory, key, http, session, config, summary, pending):
         summary.pop("needs_recovery", None)
 
 
-def run_activities(directory, check_only=False, details_only=False, only=None, *, recovery=False):
+def run_activities(directory, check_only=False, details_only=False, only=None, *, recovery=False, show_share=None,
+                   renew=None, collect_only=False):
+    if collect_only and (only != "jianbao26" or check_only or details_only or recovery):
+        raise ActivityError("手动点赞后的领帖操作只适用于单独执行鉴宝")
     if recovery and (only is not None or check_only or details_only):
         raise ActivityError("补领不能与其他操作同时执行")
     config = load_config(directory)
@@ -171,12 +180,25 @@ def run_activities(directory, check_only=False, details_only=False, only=None, *
                         summary["level"] = result.get("level")
                         summary.setdefault("assets", {}).update(result.get("assets", {}))
                         summary.setdefault("receipts", []).extend(result.get("receipts", []))
+                        for flag in ("auth_expired", "rate_limited"):
+                            if result.get(flag):
+                                summary[flag] = True
+                    if summary.get("auth_expired") or summary.get("rate_limited"):
+                        return
                     run_chronicle_extras(summary, check_only)
+                    if summary.get("auth_expired") or summary.get("rate_limited"):
+                        return
                     # 补充领奖流程完成后重新查询，避免把领奖前状态作为最终结果。
                     tasks = run_step(summary, "刷新每日任务详情", daily.merged_tasks)
                     if tasks is not None:
                         summary["tasks"] = normalize_tasks(tasks)
                         summary["tasks_updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                elif key == "jianbao26":
+                    from activity_jianbao import run_jianbao
+                    run_jianbao(http, session, summary, check_only=check_only, draw=config["jianbao_draw"],
+                                directory=directory, auto_like=config["jianbao_like"], collect_only=collect_only,
+                                show_share=show_share if config["jianbao_share"] else None,
+                                renew=renew if only == key and not check_only else None)
                 elif key == "forum":
                     from activity_forum import run_forum
                     if run_forum(directory, check_only) is True and not check_only:
@@ -194,7 +216,8 @@ def run_activities(directory, check_only=False, details_only=False, only=None, *
                     IdeActivity(http, key, url, session, config, directory=directory).run(summary, check_only)
                 if not check_only:
                     _auto_rewards(directory, key, http, session, config, summary, summary["pending"][before:])
-            run_step(summary, "只读查询任务详情" if details_only else name, execute, quiet_success=details_only)
+            run_step(summary, "只读查询任务详情" if details_only else name, execute, quiet_success=details_only,
+                     success="进度已核对" if key == "jianbao26" else "完成")
             pending = summary["pending"][before:]
             if any(hint in message for message in pending for hint in SERVICE_AUTH.get(key, ())):
                 summary["service_errors"][key] = "需重新授权"
@@ -208,8 +231,13 @@ def run_activities(directory, check_only=False, details_only=False, only=None, *
                 summary.setdefault("activity_tasks", {})[key] = records
                 if key in rules:
                     summary.setdefault("custom_plans", {})[key] = list(planned_tasks(key, rules))
-            summary["activities"].append({"id": key, "name": name,
-                                           "status": "有待处理项" if len(summary["pending"]) > before else "检查完成" if check_only else "执行完成"})
+            status = "有待处理项" if pending else "检查完成" if check_only else "执行完成"
+            if key == "jianbao26" and not pending:
+                from activity_jianbao import INTERACTION_PENDING
+                interactions = summary.get("jianbao_interactions", {})
+                status = "、".join(label for task, label in INTERACTION_PENDING.items()
+                                  if interactions.get(task) == 0) or status
+            summary["activities"].append({"id": key, "name": name, "status": status})
     finally:
         http.session.close()
     summary.pop("needs_recovery", None)

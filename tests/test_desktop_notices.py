@@ -1,12 +1,15 @@
 """提醒只读取虚构账户和临时文件，不访问其他服务。"""
+from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
+from activity_assets import cached_credit
+from activity_catalog import BEIJING, PORTALS
 from activity_config import default_config, save_config
-from desktop_notices import _collect, homepage_notice
+from desktop_notices import _collect, _deadline_status, _portal_hint, homepage_notice
 from desktop_storage import read_json, write_json
 
 
@@ -94,3 +97,65 @@ class DesktopNoticeTests(TestCase):
             first.save(self.root / "a", True, "2026-12", True)
         self.assertEqual(read_json(path), ["bad file"])
         self.assertIn("G 分待办 1 个账户", homepage_notice(self.app))
+
+    def test_kazan_review_is_reversible_per_account_and_never_implies_a_reward(self):
+        when = datetime(2026, 12, 31, 23, 59, 59, tzinfo=BEIJING)
+        now = self.enterContext(patch("activity_catalog.beijing_now", return_value=when))
+        name, end, url = PORTALS["kazan"]
+        due = self.enterContext(patch("desktop_notices.deadlines", return_value=[(end, name, url)]))
+        self.app.account_snapshots["a"][1].update(uin="123457")
+        for uid in ("a", "b"):
+            write_json(self.root / uid / "session.json", self.app.account_snapshots[uid][1])
+        self.assertIn("卡赞待核对 2 个账户", homepage_notice(self.app))
+        directory = self.root / "a"
+        row = _collect(self.app)[0]
+        row.toggle_kazan(directory)
+        with self.assertRaises(ValueError):
+            row.toggle_kazan(directory)
+        first, second = _collect(self.app)
+        self.assertEqual(_deadline_status(first, "kazan", end[:10]), "本人已核对")
+        self.assertEqual(_deadline_status(second, "kazan", end[:10]), "待本人核对")
+        self.assertIn("卡赞待核对 1 个账户", homepage_notice(self.app))
+        self.assertNotIn("待补领", homepage_notice(self.app))
+        self.assertEqual(read_json(directory / "kazan_notice.json"), {"checked_until": end})
+        self.assertFalse(list(self.root.rglob("overview.json")))
+        first.toggle_kazan(directory)
+        self.assertIn("卡赞待核对 2 个账户", homepage_notice(self.app))
+        now.return_value = when + timedelta(seconds=1)
+        due.return_value = []
+        self.assertNotIn("卡赞", homepage_notice(self.app))
+        with self.assertRaises(ValueError):
+            row.toggle_kazan(directory)
+
+    def test_kazan_corrupt_or_stale_account_is_never_marked(self):
+        self.enterContext(patch("activity_catalog.beijing_now", return_value=datetime(2026, 12, 29)))
+        directory = self.root / "b"
+        write_json(directory / "session.json", {"uin": "222222"})
+        with self.assertRaises(ValueError):
+            _collect(self.app)[1].toggle_kazan(directory)
+        path = directory / "kazan_notice.json"
+        write_json(directory / "session.json", {"uin": "123456"})
+        write_json(path, ["broken"])
+        row = _collect(self.app)[1]
+        self.assertEqual(_deadline_status(row, "kazan", "2026-12-29"), "标记读取失败")
+        with self.assertRaises(ValueError):
+            row.toggle_kazan(directory)
+        self.assertEqual(read_json(path), ["broken"])
+        write_json(path, {"checked_until": "2025-12-31 23:59:59"})
+        self.assertFalse(_collect(self.app)[1].kazan_checked)
+
+    def test_credit_uses_only_same_account_today_and_strict_score_thresholds(self):
+        day = datetime(2026, 12, 29, 9, tzinfo=BEIJING)
+        self.enterContext(patch("activity_catalog.beijing_now", return_value=day))
+        path = self.root / "b" / "credit_result.json"
+        for uid, score, age, expected in (("123456", "105", 0, 105), ("123456", 0, 0, 0),
+                                          ("654321", 101, 0, None), ("123456", 101, 1, None),
+                                          ("123456", True, 0, None), ("123456", "hidden", 0, None)):
+            write_json(path, dict(uin=uid, score=score, updated_at=(day - timedelta(days=age)).timestamp()))
+            self.assertEqual(cached_credit(path.parent, "o0123456"), expected)
+        for key, threshold in (("kazan", 50), ("start", 100)):
+            hint = _portal_hint(key, "123456", threshold)
+            self.assertNotIn("123456", hint)
+            self.assertIn("未高于", hint)
+            self.assertIn("符合分数要求", _portal_hint(key, "123456", threshold + 1))
+            self.assertIn("须高于", _portal_hint(key, "123456", None))

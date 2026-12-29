@@ -40,6 +40,8 @@ class ChronicleReceiptTests(TestCase):
 
     def reply(self, method, path, extra=None):
         return {
+            "/yoyo/getgradesignindays": {"returnCode": 0, "result": 0, "data": {
+                "signInDays": 1, "signRewards": [{"iDays": 10, "iDayType": 1, "sAvatarName": "编年十日之约"}]}},
             "/yoyo/dnf/getmonthsigngifts": {"data": {TODAY: self.sign}},
             "/yoyo/dnf/getuseractivitytopinfo": {"data": self.top},
             "/yoyo/dnf/getusertasklist": {"data": {"hasPartner": 1, "pUserId": 2, "taskList": self.tasks}},
@@ -107,6 +109,8 @@ class ChronicleReceiptTests(TestCase):
         run_chronicle_recovery(self.summary)
         self.assertEqual(self.summary["receipts"], ["编年史任务 签到", "搭档任务 签到", f"签到礼包 {TODAY}",
                                                    "等级礼包 礼盒", "搭档礼包 礼盒"])
+        self.assertFalse(self.summary["pending"])
+        self.assertEqual(sum(row["action"] == "编年月累签头像框" for row in self.summary["actions"]), 2)
 
     def test_structurally_invalid_unearned_and_failed_messages_never_count(self):
         for reply in (None, "今日已领取", {}, {"code": 500}, {"code": 200, "msg": "重复领取"},

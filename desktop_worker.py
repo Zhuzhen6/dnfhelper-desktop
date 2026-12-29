@@ -91,10 +91,16 @@ def save_summary(directory, summary, action):
     errors.update(summary.get("service_errors", {}))
     summary["service_errors"] = errors
     summary["completed_rewards"] = {**previous.get("completed_rewards", {}), **summary.get("completed_rewards", {})}
-    if "chronicle" not in completed:
-        for key in ("tasks", "tasks_updated_at", "exp_total", "level", "auth_expired"):
+    if "jianbao26" not in completed and previous.get("jianbao_day") == summary.get("recovery_day"):
+        for key in ("jianbao_interactions", "jianbao_day"):
             if key in previous:
                 summary[key] = previous[key]
+    if "chronicle" not in completed:
+        for key in ("tasks", "tasks_updated_at", "exp_total", "level"):
+            if key in previous:
+                summary[key] = previous[key]
+        if "auth_expired" in previous:
+            summary.setdefault("auth_expired", previous["auth_expired"])
     if previous.get("web_auth_fingerprint") == summary["web_auth_fingerprint"]:
         if not summary.get("web_verified") and not summary.get("web_auth_expired"):
             for field in ("web_auth_expired", "web_verified"):
@@ -121,7 +127,20 @@ def save_summary(directory, summary, action):
             print("活动结果已保存，但资产与回执记录写入失败，请检查账户目录。勿重复提交兑换。", flush=True)
 
 
-def run_worker(directory, action):
+def _renew_for_jianbao(directory):
+    from activity_config import JIANBAO_SWITCHES, load_config
+    from desktop_login import run_login
+    before = load_config(directory)
+    if run_login(directory, assistant_only=True) != 0:
+        return None
+    settings = load_config(directory)
+    if ("jianbao26" not in settings["enabled"]
+            or any(before[key] != settings[key] for key in JIANBAO_SWITCHES)):
+        raise ActivityError("鉴宝设置已变化，未继续执行，请核对后重试")
+    return read_json(directory / "session.json")
+
+
+def run_worker(directory, action, *, show_share=None):
     directory = Path(directory).resolve()
     os.environ["DNFHELPER_ACCOUNT_DIR"] = str(directory)
     original_stdout, original_stderr = sys.stdout, sys.stderr
@@ -137,6 +156,9 @@ def run_worker(directory, action):
             if action == "daoju_web":
                 from activity_assets import quick_daoju
                 return quick_daoju(directory)
+            if action == "start_tasks":
+                from activity_start import show_start_tasks
+                return show_start_tasks(directory)
             if action in ("assets", "assets:stale", "assets:login"):
                 from activity_assets import refresh_assets
                 return refresh_assets(directory, stale_only=action == "assets:stale", after_login=action == "assets:login")
@@ -148,12 +170,21 @@ def run_worker(directory, action):
                 from peak_client import call
                 return pair_local_chronicle_accounts(directory.parent.parent, call)
             command, separator, single = action.partition(":")
-            if command not in ("run", "recover", "check", "details") or (separator and (not single or command != "run")):
+            options = {}
+            if action == "run:jianbao26:collect":
+                # 手动点赞后即使任务进度尚未同步，也不能再发起互动。
+                single = "jianbao26"
+                options["collect_only"] = True
+                show_share = None
+            if (command not in ("run", "recover", "check", "details")
+                    or (separator and (not single or ":" in single or command != "run"))):
                 raise ValueError("不支持的操作")
             from activity_runner import run_activities
             summary = run_activities(directory, check_only=command in ("details", "check"),
                                      details_only=command == "details", only=single or None,
-                                     recovery=command == "recover")
+                                     recovery=command == "recover", show_share=show_share,
+                                     renew=(lambda: _renew_for_jianbao(directory)) if single == "jianbao26" else None,
+                                     **options)
             if command == "recover" and not summary["activities"]:
                 return 0
             if action == "run":

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import requests
 
-VERSION = "0.5.0"
+VERSION = "0.5.1"
 REPOSITORY = "Zhuzhen6/dnfhelper-desktop"
 RELEASES_URL = f"https://github.com/{REPOSITORY}/releases"
 DOWNLOAD_PROXY = "https://gh-proxy.com/"

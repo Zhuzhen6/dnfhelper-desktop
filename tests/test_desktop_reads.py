@@ -149,6 +149,112 @@ class DesktopReadsTests(TestCase):
         self.assertFalse(app.assets_refreshing("b"))
         app.worker_launcher.submit.assert_called_once()
 
+    def test_start_is_interactive_per_account_and_never_counts_as_a_claim(self):
+        app = self.app
+        app.read_output, app.notice_text = Mock(), Mock()
+        app.enqueue(self.second, "start_tasks")
+        app.enqueue(self.second, "start_tasks")
+        self.assertEqual(list(app.queue), [(self.second, "start_tasks")])
+        app.start_next()
+        app.launch_future.done.return_value = True
+        app.poll_worker_launch()
+        self.assertIn("START", app.statuses["b"])
+        app.process.poll.return_value = 5
+        app.tick()
+        self.assertIn("START 维护中", app.statuses["b"])
+        self.assertNotIn("last_scheduled", self.second)
+        self.assertNotIn("last_recovery", self.second)
+        self.assertFalse((app.account_path(self.second) / "result.json").exists())
+
+    def test_stone_shop_uses_clicked_account_and_queues_once_after_passive_read(self):
+        app = self.app
+        app.checked_accounts = {"a"}
+        app.current = (self.second, "details")
+        for _ in range(2):
+            app.run_account_menu_action("b", "rewards:jianbao26")
+        self.assertEqual(list(app.queue), [(self.second, "rewards:jianbao26")])
+        self.assertEqual(app.checked_accounts, {"a"})
+        self.assertIn("打开灵石兑换", app.log.call_args_list[0].args[0])
+        app.current = None
+        app.start_next()
+        app.worker_launcher.submit.assert_called_once()
+        self.assertEqual(app.worker_launcher.submit.call_args.args[1:],
+                         (app.account_path(self.second), "rewards:jianbao26"))
+
+    def test_like_guide_resumes_single_account_even_with_another_checked(self):
+        app = self.app
+        app.checked_accounts = {"a"}
+        with patch("desktop_jianbao_share.show_like_steps") as show:
+            app.run_account_menu_action("b", "like")
+            self.assertFalse(app.queue)
+            self.assertEqual(show.call_args.args[1]["uin"], "b")
+            resume = show.call_args.args[-1]
+            resume()
+            resume()
+            self.assertEqual(list(app.queue), [(self.second, "run:jianbao26:collect")])
+            self.assertEqual(app.checked_accounts, {"a"})
+            app.run_account_menu_action("b", "like")
+            show.assert_called_once()
+
+    def test_single_jianbao_shows_pending_interactions_only_after_success(self):
+        app = self.app
+        app.read_output, app.notice_text = Mock(), Mock()
+        path = app.account_path(self.second) / "result.json"
+        single, collect = "run:jianbao26", "run:jianbao26:collect"
+        for action, code, cancelled, progress, expected in (
+            (single, 0, False, "待点赞、待分享", "待点赞、待分享"),
+            (single, 0, False, "待点赞", "待点赞"),
+            (collect, 0, False, "待分享", "待分享"),
+            (collect, 0, False, "执行完成", "完成"),
+            ("run", 0, False, "待点赞", "完成"),
+            (single, 1, False, "待分享", "有待处理项目，请查看日志"),
+            (collect, 2, False, "待点赞", "失败，请查看日志或重新登录"),
+            (single, 0, True, "待点赞", "已停止，部分任务可能已完成"),
+        ):
+            with self.subTest(action=action, code=code, cancelled=cancelled, progress=progress):
+                write_json(path, {"activities": [{"id": "jianbao26", "status": progress}]})
+                app.current = self.second, action
+                app.cancelled = cancelled
+                app.process = Mock()
+                app.process.poll.return_value = code
+                app.tick()
+                self.assertEqual(app.statuses["b"].split(" ", 1)[1], expected)
+                app.log.assert_called_with(f"b：{expected}")
+
+    def test_jianbao_result_cannot_replace_expired_login_or_another_activity(self):
+        app = self.app
+        app.read_output, app.notice_text = Mock(), Mock()
+        for code, result, expected in (
+            (1, {"auth_expired": True, "activities": [{"id": "jianbao26", "status": "待分享"}]}, "登录已过期，请扫码更新"),
+            (0, {"activities": [{"id": "phone", "status": "待领取"}]}, "完成"),
+            (0, {"activities": []}, "完成"),
+        ):
+            with self.subTest(result=result):
+                write_json(app.account_path(self.second) / "result.json", result)
+                app.current = self.second, "run:jianbao26"
+                app.process = Mock()
+                app.process.poll.return_value = code
+                app.tick()
+                app.log.assert_called_with(f"b：{expected}")
+
+    def test_account_menu_offers_only_current_unclaimed_like_task(self):
+        from activity_jianbao import KEY, LIKE_TASK
+        result = {"jianbao_day": "2026-12-28", "jianbao_interactions": {LIKE_TASK: 0}}
+        self.app.account_snapshots["b"][2].update(result)
+        self.app.tree.set.return_value = "—"
+        for status in (0, 1, 2):
+            result["jianbao_interactions"][LIKE_TASK] = status
+            with self.subTest(status=status), patch("desktop_app.tk.Menu") as menu:
+                top = Mock()
+                menu.side_effect = [top, Mock()]
+                self.app.open_account_menu("b", 0, 0)
+                actions = {call.kwargs["label"]: call.kwargs["command"] for call in top.add_command.call_args_list}
+                self.assertEqual("鉴宝点赞…" in actions, status == 0)
+                if status == 0:
+                    with patch.object(self.app, "run_account_menu_action") as start:
+                        actions["鉴宝点赞…"]()
+                        start.assert_called_once_with("b", "like")
+
     def test_quick_balance_blocks_duplicate_query_and_only_marks_daoju_busy(self):
         app = self.app
         app.enqueue(self.first, "daoju_web")

@@ -17,7 +17,7 @@
   001 签到          claim-task 直接成功（服务端对 001 不校验完成状态）
   008 分享周报      actionreport（无需签名）→ 状态翻 2 → claim
   049 查看排行榜    actionreport → 状态翻 2 → claim（只在 App 视图里出现）
-  043 浏览1篇内容   /moment/detail 真开一篇动态 → 状态翻 2 → claim
+  043 浏览1篇内容   读取端游图文资讯，必要时打开一篇动态 → 状态翻 2 → claim
   045 进圈子详情页  circle/detail + momentlist → 状态翻 2 → claim
   009               尝试领取，由服务端校验游戏通关条件
   005               尝试领取，由服务端校验游戏登录条件
@@ -35,8 +35,10 @@ import peak_client as pc
 import native_client as nc
 from activity_catalog import beijing_now
 from activity_chronicle import record_chronicle_receipt
-from activity_http import ActivityError
+from activity_http import ActivityError, AssistantAuthError
+from chronicle_article import check_content_access, load_article
 from desktop_tasks import OBSOLETE_TOPIC_TASK_ID
+
 
 def task_snapshot() -> list:
     """默认视图，排除接口仍返回但已拒绝领取的旧任务。"""
@@ -63,10 +65,15 @@ def merged_tasks() -> list:
     return out
 
 
+def _task_status(task):
+    value = str(task.get("mStatus"))
+    return int(value) if value in ("0", "1", "2") else -1
+
+
 def status_of(tasks: list, aid: str) -> int:
     for t in tasks:
         if t.get("mActionId") == aid:
-            return int(t.get("mStatus", -1))
+            return _task_status(t)
     return -9
 
 
@@ -80,9 +87,37 @@ def wait_status(aid: str, want: int = 2, secs: int = 15,
     deadline = time.time() + secs
     st = status_of(merged_tasks(), aid)
     while st != want and time.time() < deadline:
+        if aid == "043" and st != 0:  # 已领取或状态不明，都不要继续浏览。
+            break
         time.sleep(step)
         st = status_of(merged_tasks(), aid)
     return st
+
+
+def _browse_content(log):
+    article = load_article(nc._full_post)
+    if article:
+        title, excerpt = article
+        print(f"[编年资讯] 《{title}》 {excerpt}", flush=True)
+        log("编年史图文资讯", "已读取")
+        status = wait_status("043", secs=4)
+        if status != 0:
+            return status
+
+    # 原动态流程自带话题列表请求，避免为同一篇动态重复加载列表。
+    for request in (nc.circle_reco, nc.chatgroups, nc.browse_one_moment):
+        try:
+            reply = request()
+        except AssistantAuthError:
+            raise
+        except Exception as error:
+            check_content_access(getattr(error, "code", None))
+            reply = {}
+        reply = reply if isinstance(reply, dict) else {}
+        check_content_access(*(reply.get(k) for k in ("returnCode", "result", "code", "hottopiclist", "detail")))
+        time.sleep(1)
+    log("编年史社区动态", "已读取" if str(reply.get("detail")) == "0" else "未读取到动态")
+    return wait_status("043", secs=20)
 
 
 def run(check_only: bool = False) -> dict:
@@ -95,8 +130,17 @@ def run(check_only: bool = False) -> dict:
 
     def claim_task(aid, name):
         reply = pc.claim_task(aid)
-        log(f"claim-task-{aid}", reply)
+        count = len(summary.get("receipts", ()))
         record_chronicle_receipt(summary, f"编年史任务 {name or aid}", reply, task=True)
+        if aid == "043":
+            if isinstance(reply, dict):
+                check_content_access(reply.get("returnCode"), reply.get("result"), reply.get("code"))
+            confirmed = len(summary.get("receipts", ())) > count
+            log("043 浏览经验", "已领取" if confirmed else "待核对")
+            if not confirmed:
+                summary["pending"].append("043 浏览经验未确认，请稍后复查任务状态")
+        else:
+            log(f"claim-task-{aid}", reply)
 
     def claim_sign():
         reply = pc.claim_sign()
@@ -163,11 +207,14 @@ def run(check_only: bool = False) -> dict:
     # ---- 2. 任务 ----
     for t in merged_tasks():
         aid, name = t["mActionId"], t.get("name", "")
-        st = int(t.get("mStatus", -1))
+        st = _task_status(t)
         if st == 1:
             continue
         if check_only:
             summary["pending"].append(f"{aid} {name}：mStatus={st}（check 模式未动）")
+            continue
+        if aid == "043" and st == -1:
+            summary["pending"].append(f"{aid} {name}：任务状态未知，请稍后复查")
             continue
         try:
             if st == 2 or st == 0 and aid in ("001", "005", "009"):
@@ -191,25 +238,12 @@ def run(check_only: bool = False) -> dict:
                             f"049 {name}：actionreport 后仍非 2"
                             f"（data={rep.get('data')}）")
                 elif aid == "043":
-                    # 「浏览1篇内容」必须真的打开一篇动态。
-                    # 只发发现页三连服务端不认，状态会一直是 0。
-                    calls = {}
-                    for label, fn in (("getrecocirclelist", nc.circle_reco),
-                                      ("chatgroups", nc.chatgroups),
-                                      ("hottopiclist", nc.hottopiclist),
-                                      ("moment/detail", nc.browse_one_moment)):
-                        try:
-                            calls[label] = fn().get("returnCode")
-                        except Exception as ex:  # noqa: BLE001
-                            calls[label] = f"ERR {ex}"
-                        time.sleep(1)
-                    log(f"native-browse-{aid}", calls)
-                    if wait_status(aid, secs=20) == 2:
+                    status = _browse_content(log)
+                    if status == 2:
                         claim_task(aid, name)
-                    else:
-                        summary["pending"].append(
-                            f"{aid} {name}：打开动态后仍 mStatus=0"
-                            f"（calls={calls}）")
+                    elif status != 1:
+                        reason = "请在官方助手打开一篇图文后复查" if status == 0 else "任务状态未知，请稍后复查"
+                        summary["pending"].append(f"{aid} {name}：{reason}")
                 elif aid == "045":
                     # 「进入圈子详细页」= 圈子详情 + 动态列表 + 达人榜
                     calls = {}
@@ -238,7 +272,17 @@ def run(check_only: bool = False) -> dict:
                         summary["pending"].append(
                             f"{aid} {name}：report 不认（data:1），待分析")
         except Exception as ex:  # noqa: BLE001
-            summary["pending"].append(f"{aid} {name}：异常 {ex}")
+            if aid == "043":
+                try:
+                    check_content_access("-30003" if isinstance(ex, AssistantAuthError) else getattr(ex, "code", None))
+                except ActivityError as error:
+                    # 保留此前已经确认的签到和任务回执，同时通知外层停止继续请求。
+                    summary["auth_expired" if isinstance(error, AssistantAuthError) else "rate_limited"] = True
+                    summary["pending"].append(f"{aid} {name}：{error}")
+                    return summary
+                summary["pending"].append(f"{aid} {name}：处理失败，请稍后复查")
+            else:
+                summary["pending"].append(f"{aid} {name}：异常 {ex}")
 
     if not check_only and any(message.startswith("签到状态待确认") for message in summary["pending"]):
         try:

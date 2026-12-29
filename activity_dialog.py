@@ -4,8 +4,9 @@ import webbrowser
 from tkinter import filedialog, messagebox, ttk
 
 import activity_rules
-from activity_catalog import available_activities, available_portals, custom_activity_catalog, unexpired_rules
-from activity_config import initial_selection, load_shared_config, save_shared_config
+from activity_catalog import available_activities, available_portals, beijing_stamp, custom_activity_catalog, unexpired_rules
+from activity_config import SWITCHES, initial_selection, load_shared_config, save_shared_config
+from activity_jianbao import DRAW_LABEL
 from activity_rule_dialog import show_rule_editor
 from activity_sniffer import show_sniffer_dialog
 from desktop_theme import COLORS, create_checkbox_images
@@ -37,7 +38,7 @@ def show_activity_dialog(parent, root, accounts, on_save=None, on_change=None):
     ttk.Label(heading, text=scope, style="Badge.TLabel").pack(side="right", pady=8)
     ttk.Label(window, text="现有和新增账户共用这份清单。保存后，下次执行、定时和补领都会使用新配置。\n"
                            "单独授权、指定搭档或设置兑换计划，请右键账户选择“授权与奖励”。",
-              style="Muted.TLabel").pack(anchor="w", padx=24, pady=(8, 16))
+              style="Muted.TLabel").pack(anchor="w", padx=24, pady=(8, 12))
     footer = ttk.Frame(window, padding=(24, 12, 24, 16))
     footer.pack(side="bottom", fill="x")
     count = tk.StringVar(window)
@@ -87,22 +88,23 @@ def show_activity_dialog(parent, root, accounts, on_save=None, on_change=None):
     selection_bar.pack(fill="x", pady=(0, 8))
     ttk.Label(selection_bar, text="自动领奖", style="Section.TLabel").pack(side="left")
 
-    lottery = tk.BooleanVar(value=config["lottery"])
-    auto_team = tk.BooleanVar(value=config["xinyue_auto_team"])
-    auto_pair = tk.BooleanVar(value=config["chronicle_auto_pair"])
+    switches = {name: tk.BooleanVar(window, value=config[name]) for name in SWITCHES}
     activities = available_activities()
     options = {
-        "chronicle": (auto_pair, "每月自动配对编年史搭档", "匹配本机账号，保留已有搭档"),
-        "festival26": (lottery, "使用嘉年华免费抽奖次数", "只使用活动赠送的免费次数"),
-        "xinyue": (auto_team, "荣耀镖局自动组队", "优先匹配本机账号，保留已有队伍"),
+        "chronicle": [("chronicle_auto_pair", "每月自动配对编年史搭档", "匹配本机账号，保留已有搭档")],
+        "jianbao26": [("jianbao_like", "自动点赞明渊鉴宝动态", "每个账号每天最多公开点赞 1 条"),
+                      ("jianbao_share", "打开每周分享面板", "仅显示活动链接，不发送消息"),
+                      ("jianbao_draw", DRAW_LABEL, "用完可用鉴宝帖，保留全部灵石")],
+        "festival26": [("lottery", "使用嘉年华免费抽奖次数", "只使用活动赠送的免费次数")],
+        "xinyue": [("xinyue_auto_team", "荣耀镖局自动组队", "优先匹配本机账号，保留已有队伍")],
     }
-    options = {key: item for key, item in options.items() if key in activities}
+    visible_switches = [switches[name] for key in activities for name, _, _ in options.get(key, ())]
 
     def selected_by_default(key):
         return key in config["enabled"] or key not in config["known"]
 
     def choices():
-        return [*variables.values(), *(var for var, _, _ in options.values())]
+        return [*variables.values(), *visible_switches]
 
     def all_checked():
         return all(value.get() for value in choices())
@@ -123,12 +125,24 @@ def show_activity_dialog(parent, root, accounts, on_save=None, on_change=None):
     def activity_row(end, url):
         row = ttk.Frame(panel, style="Surface.TFrame")
         row.pack(fill="x", pady=3)
-        ttk.Button(row, text="官方页面", command=lambda: webbrowser.open(url)).pack(side="right")
+
+        def visit():
+            if end and beijing_stamp() > end:
+                messagebox.showinfo("活动已截止", "重新打开活动配置可更新清单。", parent=window)
+                return
+            try:
+                if webbrowser.open(url):
+                    return
+            except (webbrowser.Error, OSError):
+                pass
+            messagebox.showerror("打开失败", "请检查系统默认浏览器后重试。", parent=window)
+
+        ttk.Button(row, text="官方页面", command=visit).pack(side="right")
         ttk.Label(row, text=deadline(end), style="Hint.TLabel").pack(side="right", padx=10)
         return row
 
-    def add_option(key):
-        value, text, hint = options[key]
+    def add_option(key, name, text, hint):
+        value = switches[name]
         line = ttk.Frame(panel, style="Surface.TFrame")
         line.pack(fill="x", padx=(24, 0), pady=(0, 6))
         control = checkbox(line, text, value)
@@ -146,8 +160,8 @@ def show_activity_dialog(parent, root, accounts, on_save=None, on_change=None):
         variables[key] = tk.BooleanVar(value=selected_by_default(key))
         checkbox(row, title, variables[key])
         variables[key].trace_add("write", update_select_all)
-        if key in options:
-            add_option(key)
+        for option in options.get(key, ()):
+            add_option(key, *option)
     update_select_all()
 
     # 自定义活动：采集官方页面请求生成，或直接导入规则 JSON。
@@ -269,16 +283,19 @@ def show_activity_dialog(parent, root, accounts, on_save=None, on_change=None):
     ttk.Label(panel, text="全选不会创建消费计划。已确认的计划会在对应活动正常执行时生效。",
               style="Hint.TLabel", wraplength=710).pack(anchor="w", pady=(0, 12))
     ttk.Label(panel, text="手动参与", style="Section.TLabel").pack(anchor="w", pady=(0, 4))
-    for title, end, url in available_portals().values():
+    for key, (title, end, url) in available_portals().items():
         row = activity_row(end, url)
+        if key == "kazan":
+            title += "（需本人预约，角色绑定后不可更改）"
+        elif key == "start":
+            title += "（在“活动提醒”中查看任务和维护状态）"
         ttk.Label(row, text=title, style="Hint.TLabel").pack(side="left")
 
     def save():
         selected = [key for key, variable in variables.items() if variable.get()]
         try:
-            save_shared_config(root, {"enabled": selected, "known": list(variables),
-                                      "chronicle_auto_pair": auto_pair.get(),
-                                      "xinyue_auto_team": auto_team.get(), "lottery": lottery.get()})
+            settings = {name: value.get() for name, value in switches.items()}
+            save_shared_config(root, {"enabled": selected, "known": list(variables), **settings})
         except (ValueError, OSError) as error:
             messagebox.showerror("保存失败", str(error), parent=window)
             return

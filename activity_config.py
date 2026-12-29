@@ -7,17 +7,18 @@ from activity_http import ActivityError, has_web_grant, parse_cookie, require_co
 from desktop_storage import read_json, write_json
 
 SHARED_FILE = "shared_activities.json"
-SWITCHES = ("lottery", "chronicle_auto_pair", "xinyue_auto_team")
+JIANBAO_SWITCHES = ("jianbao_draw", "jianbao_share", "jianbao_like")
+SWITCHES = ("lottery", "chronicle_auto_pair", "xinyue_auto_team", *JIANBAO_SWITCHES)
 SHARED_FIELDS = ("enabled", "known", *SWITCHES)
 
 
 def default_config(cookie="", authorized_at=""):
-    # 尚未保存全局配置时，沿用旧账户的执行范围。
-    active = default_activities() if cookie else []
-    return {"version": 2, "enabled": active.copy() or ["chronicle"], "known": active,
+    # 无官网授权时也可参加使用助手登录的活动。
+    active = default_activities()
+    enabled = active.copy() if cookie else [key for key in active if key in ("chronicle", "jianbao26")]
+    return {"version": 2, "enabled": enabled, "known": active if cookie else [],
             "web_cookie": cookie, "web_authorized_at": authorized_at, "daoju_cookie": "",
-            "lottery": True, "xinyue_auto_team": True, "xinyue_invitation": "", "xinyue_partner": "",
-            "chronicle_auto_pair": True}
+            "xinyue_invitation": "", "xinyue_partner": "", **dict.fromkeys(SWITCHES, True)}
 
 
 def validate_config(config):
@@ -42,6 +43,12 @@ def validate_config(config):
         raise ValueError("心悦自动组队设置无效")
     if not isinstance(result["chronicle_auto_pair"], bool):
         raise ValueError("编年史自动配对设置无效")
+    if not isinstance(result["jianbao_draw"], bool):
+        raise ValueError("鉴宝快速抽奖设置无效")
+    if not isinstance(result["jianbao_share"], bool):
+        raise ValueError("鉴宝分享面板设置无效")
+    if not isinstance(result["jianbao_like"], bool):
+        raise ValueError("鉴宝自动点赞设置无效")
     partner = result["xinyue_partner"]
     if not isinstance(partner, str) or (partner and not re.fullmatch("[a-f0-9]{32}", partner)):
         raise ValueError("固定搭档账户无效")
@@ -74,17 +81,27 @@ def _load_account(directory):
             if isinstance(data.get(field), list):
                 data[field] = [key for key in data[field] if key not in ("wegame26", "arena26", "xinyue_cup", "xinyue_festival")]
     config = validate_config(data)
+    assistant_default = not config["web_cookie"] and config["enabled"] == ["chronicle"]
     if "known" not in data:
         # 用上一版默认目录识别未修改的账户，避免后续活动到期影响迁移结果。
         previous = ["chronicle", "phone", "festival26", "guide26", "gbot26", "xinyue"]
-        if set(previous) <= set(config["enabled"]) or (not config["web_cookie"] and config["enabled"] == ["chronicle"]):
+        if set(previous) <= set(config["enabled"]) or assistant_default:
             config["known"] = []
         else:
             config["known"] = previous + ["daoju"]
+    # 旧版未授权官网时默认只开编年史，已授权时默认全选。保留用户自定义的清单。
+    if not config["known"] and data.keys().isdisjoint(JIANBAO_SWITCHES):
+        active = set(default_activities())
+        if ("jianbao26" in active and "jianbao26" not in config["enabled"]
+                and (assistant_default or active - {"jianbao26"} <= set(config["enabled"]))):
+            config["enabled"].append("jianbao26")
     return config
 
 
 def _validate_selection(data):
+    # v0.5.0 尚无鉴宝选项，后续版本逐项加入抽奖、分享和点赞。
+    if isinstance(data, dict):
+        data = {**dict.fromkeys(JIANBAO_SWITCHES, True), **data}
     if not isinstance(data, dict) or data.keys() != set(SHARED_FIELDS):
         raise ValueError("全局活动配置字段不完整或包含账户信息")
     validate_config(data)
@@ -98,7 +115,13 @@ def load_shared_config(root):
         data = read_json(root / SHARED_FILE)
     except FileNotFoundError:
         return None
-    return _validate_selection(data)
+    legacy = isinstance(data, dict) and "jianbao_draw" not in data
+    selection = _validate_selection(data)
+    if legacy and "jianbao26" not in selection["known"] and "jianbao26" in default_activities():
+        selection["known"].append("jianbao26")
+        if selection["enabled"]:  # 保留用户已清空的清单。
+            selection["enabled"].append("jianbao26")
+    return selection
 
 
 def save_shared_config(root, selection):

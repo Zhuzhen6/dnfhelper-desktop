@@ -1,5 +1,5 @@
 """活动覆盖、独立授权和前置任务的离线回归。"""
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -13,6 +13,7 @@ from activity_http import ActivityError
 from activity_ide import IdeActivity
 from activity_runner import run_activities
 from activity_tasks import activity_task_rows
+from desktop_overview import reminders
 from desktop_storage import write_json
 
 
@@ -37,13 +38,13 @@ class ActivityBenefitTests(TestCase):
         return Mock(is_redirect=False, text=text)
 
     def test_catalogs_and_dates(self):
-        self.assertEqual(len(ACTIVITIES), 9)
+        self.assertEqual(len(ACTIVITIES), 10)
         self.assertEqual(len(PORTALS), 4)
-        self.assertEqual(len({row[2] for row in (*ACTIVITIES.values(), *PORTALS.values())}), 13)
+        self.assertEqual(len({row[2] for row in (*ACTIVITIES.values(), *PORTALS.values())}), 14)
         self.assertNotIn("dxl26", available_activities(datetime(2026, 12, 17, 23, 59, 59)))
         self.assertIn("dxl26", available_activities(datetime(2027, 1, 28, 23, 59, 59)))
         self.assertNotIn("dxl26", available_activities(datetime(2027, 1, 29)))
-        self.assertEqual(set(default_config(self.web)["enabled"]), set(ACTIVITIES))
+        self.assertEqual(set(default_config(self.web)["enabled"]), set(available_activities()))
         self.assertTrue(default_config(self.web)["lottery"])
         self.assertEqual(set(available_portals(datetime(2026, 12, 26))), {"columns", "start", "kazan", "xinyue_app"})
         self.assertNotIn("gbot26", available_activities(datetime(2026, 12, 30)))
@@ -53,6 +54,34 @@ class ActivityBenefitTests(TestCase):
             with self.assertRaises(ActivityError):
                 run_activities(self.directory, only=key)
         self.send.assert_not_called()
+
+    def test_jianbao_uses_beijing_dates_and_original_link(self):
+        self.assertNotIn("jianbao26", available_activities(datetime(2026, 12, 23, 23, 59, 59)))
+        opened = available_activities(datetime(2026, 12, 24))
+        self.assertEqual(list(opened).index("jianbao26"), list(opened).index("dxl26") + 1)
+        self.assertEqual(opened["jianbao26"], (
+            "登仙录·鉴宝", "2027-01-24 23:59:59",
+            "https://dzhu.qq.com/fe/dnf/sword-campaign/dz_share/dz_hb0qwna1eshg/?share=1&gameId=10014&fromSource=3"))
+        self.assertIn("jianbao26", available_activities(datetime(2027, 1, 24, 15, 59, 59, tzinfo=timezone.utc)))
+        self.assertNotIn("jianbao26", available_activities(datetime(2027, 1, 24, 16, tzinfo=timezone.utc)))
+        self.assertIn("dxl26", available_activities(datetime(2027, 1, 25)))
+
+    @patch("activity_catalog.beijing_now", return_value=datetime(2026, 12, 24))
+    def test_jianbao_plan_needs_no_website_and_respects_draw_switch(self, _clock):
+        settings = default_config()
+        self.assertIn("jianbao26", settings["enabled"])
+        self.assertTrue(settings["jianbao_draw"])
+        settings["enabled"] = ["jianbao26"]
+        self.assertFalse(reminders(self.directory, self.session, {"web_auth_expired": True}, settings))
+        labels = [row[0] for row in activity_task_rows(settings, {}, rules={})]
+        self.assertEqual(len(labels), 10)  # 活动标题、四个领帖任务、快速抽奖和四档累计奖励
+        self.assertIn("使用鉴宝帖快速抽奖", labels)
+        self.assertIn("自动点赞明渊鉴宝动态并领帖", labels)
+        settings["jianbao_draw"] = False
+        labels.remove("使用鉴宝帖快速抽奖")
+        self.assertEqual([row[0] for row in activity_task_rows(settings, {}, rules={})], labels)
+        settings["jianbao_like"] = False
+        self.assertIn("手动点赞后领帖", [row[0] for row in activity_task_rows(settings, {}, rules={})])
 
     def respond(self, method, url, **options):
         if url.endswith("GetBindRole"):

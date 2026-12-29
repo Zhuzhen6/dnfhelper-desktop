@@ -121,6 +121,26 @@ class AccountQueriesTests(TestCase):
         self.assertTrue(flow.closed.is_set())
         self.assertFalse((self.directory / cd.CREDIT_COOKIE_FILE).exists())
 
+    def test_jianbao_renewal_does_not_prompt_for_website_or_credit(self):
+        from desktop_login import LoginFlow
+        flow = LoginFlow(self.directory, assistant_only=True)
+
+        @contextmanager
+        def scan(on_qr, closed):
+            on_qr(b"offline")
+            yield "assistant-key", "assistant-id", Mock()
+
+        render = Mock()
+        with patch("webview_dual.scan", scan), patch("login_new_account.main", return_value=0), \
+             patch("login_new_account.nc", Mock()), patch("sys.argv", []), \
+             patch("desktop_login.check_website") as verify, patch("desktop_login._confirm_credit") as credit:
+            flow.run(render)
+        self.assertTrue(any("鉴宝" in c.args[1] for c in render.call_args_list))
+        self.assertEqual(flow.result, 0)
+        verify.assert_not_called()
+        credit.assert_not_called()
+        self.assertFalse((self.directory / "qq_oauth.json").exists())
+
     def _run_dual(self, checks, *, skip=False, login_code=0):
         from desktop_login import LoginFlow
 

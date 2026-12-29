@@ -11,6 +11,7 @@ from activity_catalog import beijing_stamp
 
 ALLOWED_HOSTS = {"comm.aci.game.qq.com", "comm.ams.game.qq.com", "x6m5.ams.game.qq.com", "dzhu.qq.com",
                  "agw.xinyue.qq.com"}
+RATE_LIMIT_CODES = {"429", "190001", "99999", "-9999"}
 
 
 def is_allowed_activity_host(hostname):
@@ -131,11 +132,11 @@ class ActivityHttp:
         return ensure_success(parse_json(response.text))
 
 
-def run_step(summary, label, callback, quiet_success=False):
+def run_step(summary, label, callback, quiet_success=False, *, success="完成"):
     try:
         pending_before = len(summary["pending"])
         result = callback()
-        status = "待处理" if len(summary["pending"]) > pending_before else "完成"
+        status = "待处理" if len(summary["pending"]) > pending_before else success
         summary["actions"].append({"action": label, "result": status})
         if not quiet_success:
             print(f"[{label}] {status}", flush=True)
@@ -143,7 +144,7 @@ def run_step(summary, label, callback, quiet_success=False):
     except (ActivityError, requests.RequestException, OSError, ValueError, KeyError, TypeError, IndexError, SystemExit) as error:
         if isinstance(error, (requests.RequestException, TimeoutError, ConnectionError)):
             summary["network_failure"] = True
-        if isinstance(error, ActivityError) and error.code in {"429", "190001", "99999", "-9999"}:
+        if isinstance(error, ActivityError) and error.code in RATE_LIMIT_CODES:
             summary["rate_limited"] = True
         if isinstance(error, AssistantAuthError):
             summary["auth_expired"] = True

@@ -14,6 +14,8 @@ def worker_log_path(directory, action):
         return directory / "assets.log"
     if action == "details":
         return directory / "details.log"
+    if action == "start_tasks":
+        return directory / "start-tasks.log"
     return directory / "current.log"
 
 

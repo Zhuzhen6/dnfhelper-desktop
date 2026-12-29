@@ -126,6 +126,22 @@ class DesktopTests(TestCase):
         self.assertNotIn(self.cookie, str(self.steps))
         self.assertEqual(self.status(), "已验证")
 
+    def test_jianbao_login_shows_target_suffix_and_skips_other_grants(self):
+        from unittest.mock import ANY
+        from desktop_login import _account_suffix
+        self.assertEqual(_account_suffix(self.directory), " · 尾号 3456")
+        self.assertEqual(_account_suffix(self.directory / "missing"), "")
+        for dual in (True, False):
+            flow = LoginFlow(self.directory, assistant_only=True)
+            with patch("desktop_login.assistant_login", return_value=dual) as login, \
+                 patch("desktop_login.check_website") as verify, patch("desktop_login.sync_website") as sync:
+                flow.run(Mock())
+                login.assert_called_once_with(self.directory, ANY, flow.closed, assistant_only=True)
+                self.assertEqual(flow.result, 0)
+                verify.assert_not_called()
+                sync.assert_not_called()
+        self.assertFalse((self.directory / "result.json").exists())
+
     def test_retry_wrong_qq_does_not_restart_assistant(self):
         grants = iter(["uin=o654321; skey=wrong", self.cookie])
         def collect(events, stopped):
@@ -345,6 +361,30 @@ class DesktopTests(TestCase):
         self.assertIn("共 1 项待处理", log)
         self.assertEqual(self.result()["history"][0]["pending"], 1)
 
+    def test_manual_like_collection_routes_to_one_activity_and_allows_renewal(self):
+        import os
+        from desktop_worker import run_worker
+
+        panel = Mock()
+        summary = {"activities": [{"id": "jianbao26"}], "web_auth_fingerprint": "", "pending": []}
+        with patch.dict(os.environ), patch("activity_runner.run_activities", return_value=summary) as run, \
+                patch("desktop_worker._renew_for_jianbao", return_value=self.account) as renew:
+            action = "run:jianbao26:collect"
+            self.assertEqual(run_worker(self.directory, action, show_share=panel), 0)
+            options = run.call_args.kwargs
+            self.assertEqual(options["only"], "jianbao26")
+            self.assertTrue(options["collect_only"])
+            self.assertFalse(options["check_only"] or options["recovery"])
+            self.assertIsNone(options["show_share"])
+            self.assertEqual(options["renew"](), self.account)
+            renew.assert_called_once_with(self.directory.resolve())
+            self.assertEqual(self.result()["history"][0]["action"], action)
+            self.assertEqual(run_worker(self.directory, "run:phone:collect"), 2)
+            run.assert_called_once()
+            self.assertEqual(run_worker(self.directory, "run:jianbao26", show_share=panel), 0)
+            self.assertNotIn("collect_only", run.call_args.kwargs)
+            self.assertIs(run.call_args.kwargs["show_share"], panel)
+
     def test_guide_rejects_redirect_or_unexpected_page(self):
         for code, content in ((302, b"/cp/a20260107guide/"), (200, b"login")):
             with patch("activity_ide.requests.get", return_value=Mock(status_code=code, content=content)) as get:
@@ -488,6 +528,14 @@ class DesktopTests(TestCase):
         self.assertEqual(len(self.result()["history"]), 30)
         self.assertNotIn("offline", str(self.result()["history"]))
 
+    def test_single_assistant_error_is_not_masked_by_previous_success(self):
+        write_json(self.directory / "result.json", {"auth_expired": False, "level": 18})
+        summary = {"activities": [{"id": "jianbao26"}], "web_auth_fingerprint": "",
+                   "auth_expired": True, "pending": ["助手登录失效"]}
+        save_summary(self.directory, summary, "run:jianbao26")
+        self.assertTrue(self.result()["auth_expired"])
+        self.assertEqual(self.result()["level"], 18)
+
     def new_activity(self):
         http = Mock()
         http.json.return_value = {
@@ -568,7 +616,7 @@ class DesktopTests(TestCase):
         with patch("activity_catalog.beijing_now", return_value=datetime(2026, 12, 18)):
             self.assertEqual(load_config(self.directory)["enabled"], ["chronicle"])
             save_account_authorization(self.directory, self.cookie)
-            self.assertEqual(set(load_config(self.directory)["enabled"]), set(ACTIVITIES))
+            self.assertEqual(set(load_config(self.directory)["enabled"]), set(available_activities()))
             self.assertTrue(load_config(self.directory)["lottery"])
 
     def test_full_web_run_skips_broken_activity_then_claims(self):

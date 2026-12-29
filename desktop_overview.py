@@ -3,7 +3,7 @@ from datetime import date, datetime, timedelta
 import tkinter as tk
 from tkinter import ttk
 
-from activity_catalog import available_activities, available_portals, beijing_stamp
+from activity_catalog import WEB_ACTIVITIES, available_activities, available_portals, beijing_stamp
 from activity_config import load_config
 from activity_daoju_web import DAOJU_MANUAL
 from activity_forum import forum_linked
@@ -214,7 +214,7 @@ def reminders(directory, session, result, settings):
         alerts.append("助手需扫码")
     elif session.get("roleConfirmed") is False:
         alerts.append("请确认首选角色")
-    if enabled - {"chronicle", "forum", "daoju"} or "web" in custom:
+    if (enabled & WEB_ACTIVITIES) - {"daoju"} or "web" in custom:
         status = website_status(settings, result)
         if status in ("未授权", "已失效"):
             alerts.append("官网" + status)

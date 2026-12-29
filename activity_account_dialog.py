@@ -93,7 +93,7 @@ def show_account_dialog(parent, directory, name, on_change=None, start_action=No
     reward_row = ttk.Frame(rewards, style="Surface.TFrame")
     reward_row.pack(fill="x")
     for key, title in (("chronicle", "碎片兑换与抽奖"), ("phone", "积分兑换"),
-                       ("daoju", "聚豆兑换"), ("xinyue", "心悦余额与抽奖")):
+                       ("daoju", "聚豆兑换"), ("xinyue", "心悦余额与抽奖"), ("jianbao26", "灵石兑换")):
         if key in active:
             add_button(reward_row, title, "rewards:" + key)
     ttk.Label(rewards, text="自动兑换与抽奖需在对应奖励窗口单独确认，仅对当前账户生效。",

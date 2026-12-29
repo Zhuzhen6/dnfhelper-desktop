@@ -35,14 +35,17 @@ shared_activities.json
 roles.json
 auto_rewards.json
 auto_rewards.lock
+jianbao-like-*.lock
 overview.json
 gpoints_notice.json
+kazan_notice.json
 blackdiamond_result.json
 credit_cookie.json
 credit_result.json
 credit_login_status.json
 pay_credential.json
 chronicle_partner.json
+chronicle_monthly.json
 background.json
 forum_identity.json
 forum_browser/
@@ -50,3 +53,4 @@ forum_browser/
 activities.json
 result.json
 current.log
+start-tasks.log

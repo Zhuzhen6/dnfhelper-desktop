@@ -7,6 +7,8 @@ ACTIVITIES = {
     "chronicle": ("编年有礼与搭档奖励", "", "https://dzhu.qq.com/fe/dnf/calculation4.0/"),
     "phone": ("绑定手机月度领奖", "2029-03-31 23:59:59", "https://dnf.qq.com/cp/a20230817info/"),
     "dxl26": ("登仙录预热", "2027-01-28 23:59:59", "https://dnf.qq.com/cp/a20261218dxl/index.html"),
+    "jianbao26": ("登仙录·鉴宝", "2027-01-24 23:59:59",
+                  "https://dzhu.qq.com/fe/dnf/sword-campaign/dz_share/dz_hb0qwna1eshg/?share=1&gameId=10014&fromSource=3"),
     "festival26": ("官网嘉年华盛典", "2027-01-06 18:00:00", "https://dnf.qq.com/cp/celebration/index.html"),
     "guide26": ("嘉年华回流引导秘籍", "2027-04-23 23:59:59", "https://dnf.qq.com/cp/a20260107guide/"),
     "gbot26": ("神迹冒险家专属见面礼", "2026-12-29 23:59:59",
@@ -29,12 +31,13 @@ PORTALS = {
                 "https://dzhu.qq.com/fe/dnf/column-subscribtion/dz_share/dz_5gjp1z9o5igv/?share=1&subGameId=10014&fromSource=3&gameId=1006"),
 }
 STARTS = {
+    "jianbao26": "2026-12-24 00:00:00",
     "dxl26": "2026-12-18 00:00:00",
     "kazan": "2026-11-20 10:00:00",
     "festival26": "2026-11-26 10:00:00",
     "guide26": "2026-11-26 00:00:00",
 }
-WEB_ACTIVITIES = frozenset(ACTIVITIES) - {"chronicle", "forum"}
+WEB_ACTIVITIES = frozenset(ACTIVITIES) - {"chronicle", "forum", "jianbao26"}
 
 
 def beijing_now():

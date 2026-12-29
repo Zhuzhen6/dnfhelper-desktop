@@ -30,6 +30,17 @@ class DeadlineRewardTests(TestCase):
         self.assertEqual(_deadline_status(self.row, "dxl26", self.today), "尚未执行")
         self.assertEqual(_deadline_status(None, "dxl26", self.today), "请选择账户")
 
+    def test_jianbao_deadline_is_independent_of_dxl_rewards(self):
+        for day, wanted in ((20, False), (21, True), (24, True), (25, False)):
+            self.assertEqual("jianbao26" in _deadline_keys(deadlines(datetime(2027, 1, day))), wanted)
+        self.result["completed_rewards"] = {"dxl26": True}
+        self.assertEqual(_deadline_status(None, "jianbao26", "2027-01-24"), "请选择账户")
+        self.assertEqual(_deadline_status(self.row, "jianbao26", "2027-01-24"), "未勾选")
+        self.row.activities |= {"jianbao26"}
+        self.assertEqual(_deadline_status(self.row, "jianbao26", "2027-01-24"), "尚未执行")
+        self.result.update(recoverable=["jianbao26"], recovery_day="2027-01-24")
+        self.assertEqual(_deadline_status(self.row, "jianbao26", "2027-01-24"), "待补领")
+
     def test_confirmed_requires_all_rewards_and_execution_alone_stays_unknown(self):
         self.result["history"] = [{"activities": [{"id": "dxl26", "status": "执行完成"}]}]
         self.assertEqual(_deadline_status(self.row, "dxl26", self.today), "待核实")

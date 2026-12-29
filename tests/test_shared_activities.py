@@ -35,7 +35,84 @@ class SharedActivityTests(TestCase):
             config = initial_selection(self.root, accounts)
             self.assertEqual(config["enabled"], default_activities())
             self.assertTrue(all(config[key] for key in SWITCHES))
+            self.assertTrue(config["jianbao_share"])
+            self.assertTrue(config["jianbao_like"])
         self.assertFalse(self.shared.exists())
+
+    def test_legacy_share_option_preserves_activity_selection_and_draw(self):
+        legacy = {key: value for key, value in self.choices.items() if key != "jianbao_share"}
+        for enabled in (["jianbao26"], ["dxl26"], []):
+            with self.subTest(enabled=enabled):
+                old = {**legacy, "enabled": enabled}
+                write_json(self.shared, old, secret=True)
+                before = self.shared.read_bytes()
+                self.assertEqual(initial_selection(self.root, self.accounts), {**old, "jianbao_share": True})
+                self.assertTrue(load_config(self.a)["jianbao_share"])
+                self.assertFalse(load_config(self.b)["jianbao_draw"])
+                self.assertEqual(self.shared.read_bytes(), before)
+
+    def test_missing_like_defaults_on_without_changing_existing_choices(self):
+        for enabled in (["jianbao26"], ["dxl26"], []):
+            with self.subTest(enabled=enabled):
+                old = {**self.choices, "enabled": enabled}
+                del old["jianbao_like"]
+                write_json(self.shared, old, secret=True)
+                before = self.shared.read_bytes()
+                self.assertEqual(initial_selection(self.root, self.accounts), {**old, "jianbao_like": True})
+                self.assertTrue(load_config(self.a)["jianbao_like"])
+                self.assertEqual(load_config(self.b)["enabled"], enabled)
+                self.assertEqual(self.shared.read_bytes(), before)
+
+    def test_v050_cleared_list_stays_empty_without_rewriting_shared_file(self):
+        old = {"enabled": [], "known": ["phone"], "lottery": False,
+               "xinyue_auto_team": False, "chronicle_auto_pair": False}
+        write_json(self.shared, old, secret=True)
+        before = self.shared.read_bytes()
+        self.assertEqual(load_config(self.a)["enabled"], [])
+        self.assertIn("jianbao26", initial_selection(self.root, self.accounts)["known"])
+        self.assertEqual(self.shared.read_bytes(), before)
+
+    def test_v050_assistant_only_default_adds_jianbao_and_preserves_custom_choices(self):
+        path = self.a / "activity_settings.json"
+        old = {"version": 2, "known": [], "enabled": ["chronicle"], "web_cookie": ""}
+        write_json(path, old)
+        self.assertEqual(load_config(self.a)["enabled"], ["chronicle", "jianbao26"])
+        self.assertEqual(read_json(path), old)
+        for change in ({"enabled": []}, {"enabled": ["chronicle", "phone"]},
+                       {"known": ["chronicle", "jianbao26"]}, {"web_cookie": "uin=o100001; skey=offline"},
+                       {"jianbao_like": False}, {"jianbao_draw": True}, {"jianbao_share": False}):
+            with self.subTest(change=change):
+                settings = {**old, **change}
+                write_json(path, settings)
+                self.assertEqual(load_config(self.a)["enabled"], settings["enabled"])
+        write_json(path, old)
+        self.clock.return_value = datetime(2027, 1, 25)
+        self.assertEqual(load_config(self.a)["enabled"], ["chronicle"])
+
+    def test_jianbao_options_can_be_changed_independently_for_all_accounts(self):
+        for like, share, draw in ((True, False, False), (False, True, False), (False, False, True)):
+            save_shared_config(self.root, {**self.choices, "enabled": ["jianbao26"],
+                                           "jianbao_like": like, "jianbao_share": share, "jianbao_draw": draw})
+            for directory in (self.a, self.b, self.a.parent / ("c" * 32)):
+                settings = load_config(directory)
+                self.assertEqual((settings["jianbao_like"], settings["jianbao_share"], settings["jianbao_draw"]),
+                                 (like, share, draw))
+
+    def test_jianbao_renewal_stops_if_like_setting_changed_during_login(self):
+        from desktop_worker import _renew_for_jianbao
+
+        config = {**self.choices, "enabled": ["jianbao26"]}
+        save_shared_config(self.root, config)
+
+        def change_selection(directory, *, assistant_only):
+            self.assertTrue(assistant_only)
+            self.assertEqual(directory, self.a)
+            save_shared_config(self.root, {**config, "jianbao_like": True})
+            return 0
+
+        with patch("desktop_login.run_login", side_effect=change_selection):
+            with self.assertRaisesRegex(ActivityError, "鉴宝设置已变化"):
+                _renew_for_jianbao(self.a)
 
     def test_legacy_preferences_preserved_until_first_save_regardless_of_order(self):
         save_config(self.a, {"known": ["phone", "forum"], "enabled": ["phone"], "lottery": False})
@@ -84,7 +161,9 @@ class SharedActivityTests(TestCase):
     def test_malformed_selection_cannot_save_secrets_or_restore_defaults(self):
         save_shared_config(self.root, self.choices)
         for data in ({"web_cookie": "secret"}, {"enabled": ["forum", "forum"]},
-                     {"xinyue_partner": self.a.name}, {"known": []}, {"lottery": "false"}):
+                     {"xinyue_partner": self.a.name}, {"known": []}, {"lottery": "false"},
+                     {"jianbao_share": 1}, {"jianbao_share": "false"},
+                     {"jianbao_like": 1}, {"jianbao_like": "false"}, {"jianbao_like": None}):
             with self.assertRaises(ValueError):
                 save_shared_config(self.root, {**self.choices, **data})
         self.assertEqual(load_shared_config(self.root), self.choices)
@@ -100,7 +179,8 @@ class SharedActivityTests(TestCase):
         save_shared_config(self.root, choices)
         self.assertEqual(initial_selection(self.root, self.accounts), choices)
         self.assertEqual(load_config(self.b)["enabled"], [custom])
-        self.assertEqual(load_config(self.root / "another" / "accounts" / self.a.name)["enabled"], ["chronicle"])
+        self.assertEqual(load_config(self.root / "another" / "accounts" / self.a.name)["enabled"],
+                         ["chronicle", "jianbao26"])
 
     def test_missing_grant_is_visible_and_does_not_rewrite_selection(self):
         save_shared_config(self.root, self.choices)

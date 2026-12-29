@@ -66,12 +66,12 @@ _script = PAGE.split("<script>")[1].split("</script>")[0]
 PAGE = PAGE.replace("SCRIPT_HASH", base64.b64encode(hashlib.sha256(_script.encode()).digest()).decode())
 
 
-def assistant_login(directory, show, closed):
+def assistant_login(directory, show, closed, *, assistant_only=False):
     """助手登录：优先真实 WebView 一次扫码双登，失败回退纯脚本两次扫码。
 
     True 表示双登完成，None 表示只需继续官网步骤，False 表示脚本扫码后尚未同步官网。
     """
-    result = webview_dual_login(directory, show, closed)
+    result = webview_dual_login(directory, show, closed, assistant_only=assistant_only)
     if result is not False:
         return result
     if closed.is_set():
@@ -85,7 +85,8 @@ def assistant_login(directory, show, closed):
     path = directory / "qr_login.png"
     sys.argv = ["qq_login.py", "qr"]
     try:
-        code = qq_login.main(lambda: show("扫码登录", "请用手机 QQ 扫码确认，随后自动核对官网授权", path.read_bytes()), cancelled=closed)
+        message = "请用原 QQ 扫码，登录后继续鉴宝" if assistant_only else "请用手机 QQ 扫码确认，随后自动核对官网授权"
+        code = qq_login.main(lambda: show("扫码登录", message, path.read_bytes()), cancelled=closed)
     finally:
         path.unlink(missing_ok=True)
     if code or closed.is_set():
@@ -136,14 +137,17 @@ def _confirm_credit(target, uin, page, show, closed):
         return "信用分授权未能保存，请检查目录权限。"
 
 
-def webview_dual_login(directory, show, closed):
+def webview_dual_login(directory, show, closed, *, assistant_only=False):
     """只有助手尚未登录时才返回 False，允许启动备用扫码。"""
     import time
     from webview_dual import APP_ID, scan, connect_cookie
     from desktop_storage import write_json
 
     def display_qr(png):
-        show("扫码登录 · 一码双登", "请用手机 QQ 扫码并确认，助手与官网一次登录", png)
+        if assistant_only:
+            show("扫码后继续鉴宝", "请用原 QQ 扫码确认，核对角色后继续领帖", png)
+        else:
+            show("扫码登录 · 一码双登", "请用手机 QQ 扫码并确认，助手与官网一次登录", png)
 
     show("正在准备扫码", "正在打开登录页面…")
     assistant_saved = False
@@ -167,6 +171,8 @@ def webview_dual_login(directory, show, closed):
                 if login_new_account.main():
                     return False
                 assistant_saved = True
+                if assistant_only:
+                    return True
                 show("正在同步官网授权", "助手已登录，正在核对官网授权。可暂时跳过。", website=True)
             finally:
                 (directory / "qq_oauth.json").unlink(missing_ok=True)
@@ -188,10 +194,11 @@ def webview_dual_login(directory, show, closed):
     except Exception as error:
         # 信用分页面关闭、浏览器退出都不能触发已经成功的助手重新扫码。
         if not assistant_saved and not closed.is_set():
-            print(f"一码双登不可用，回退两次扫码（{type(error).__name__}）。", flush=True)
+            fallback = "使用备用助手二维码" if assistant_only else "回退两次扫码"
+            print(f"一码双登不可用，{fallback}（{type(error).__name__}）。", flush=True)
     if not assistant_saved:
         return False
-    if state == "已验证":
+    if assistant_only or state == "已验证":
         return True
     if state == "待验证" and not closed.is_set():
         raise ActivityError("助手已登录。官网暂时无法验证，可重试官网授权或暂时跳过。")
@@ -281,9 +288,10 @@ def sync_website(directory, success_url, show, closed):
 
 
 class LoginFlow:
-    def __init__(self, directory, website_only=False):
+    def __init__(self, directory, website_only=False, *, assistant_only=False):
         self.directory = directory
         self.web = website_only
+        self.assistant_only = assistant_only
         self.closed = threading.Event()
         self.retry = threading.Event()
         self.result = 4
@@ -303,11 +311,11 @@ class LoginFlow:
             try:
                 if not self.web:
                     show("正在获取助手二维码", "请准备好手机 QQ")
-                    dual_done = assistant_login(self.directory, show, self.closed)
+                    dual_done = assistant_login(self.directory, show, self.closed, assistant_only=self.assistant_only)
                     self.result = 0
                     self.web = True
-                    if dual_done is True:
-                        return  # 同一账户的官网授权已通过验证。
+                    if self.assistant_only or dual_done is True:
+                        return
                     fresh = dual_done is not None
                 if self.closed.is_set():
                     return
@@ -350,13 +358,107 @@ class LoginFlow:
                 pass
 
 
-def run_login(directory, website_only=False):
+def _account_suffix(directory):
+    try:
+        uin = str(read_json(directory / "session.json").get("uin", ""))
+    except (OSError, ValueError, AttributeError):
+        return ""
+    return f" · 尾号 {uin[-4:]}" if len(uin) >= 4 and uin.isdecimal() else ""
+
+
+def _native_login(flow):
+    """登录线程只发状态，主线程固定位置显示二维码。"""
+    import tkinter as tk
+    from tkinter import ttk
+    from desktop_theme import apply_theme
+
+    window = tk.Tk()
+    window.withdraw()
+    apply_theme(window)
+    suffix = _account_suffix(flow.directory)
+    window.title(f"QQ 登录 · DNF 助手{suffix}")
+    window.resizable(False, False)
+    title = ttk.Label(window, text="正在准备登录", style="Section.TLabel")
+    title.pack(pady=(22, 14))
+    preview = tk.Label(window, bg="white", borderwidth=0, highlightthickness=0)
+    preview.place(x=62, y=64, width=300, height=300)
+    note = ttk.Label(window, wraplength=380, justify="center", style="Muted.TLabel")
+    note.place(x=22, y=372, width=380, height=64)
+    actions = ttk.Frame(window)
+    actions.place(relx=.5, y=449, anchor="n")
+    cancel = ttk.Button(actions, text="取消登录", command=flow.closed.set)
+    cancel.pack(side="left")
+
+    def restart():
+        retry.pack_forget()
+        flow.retry.set()
+
+    retry = ttk.Button(actions, text="重试", style="Primary.TButton", command=restart)
+    window.protocol("WM_DELETE_WINDOW", flow.closed.set)
+    window.bind("<Escape>", lambda _event: flow.closed.set())
+    window.geometry("424x510")
+    events = queue.Queue()
+
+    def work():
+        try:
+            flow.run(lambda *state: events.put(state))
+        finally:
+            events.put(None)
+
+    def update():
+        if flow.closed.is_set():
+            window.destroy()
+            return
+        while not events.empty():
+            state = events.get_nowait()
+            if state is None:
+                window.destroy()
+                return
+            web, heading, message, png, again = state
+            title.configure(text=heading + suffix)
+            note.configure(text=message)
+            cancel.configure(text="跳过信用分" if web == "credit" else "暂时跳过" if web else "取消登录")
+            if again:
+                retry.pack(side="left", padx=(12, 0))
+            else:
+                retry.pack_forget()
+            if png:
+                try:
+                    image = tk.PhotoImage(master=window, data=png)
+                except tk.TclError:
+                    preview.configure(image="", text="二维码显示失败，请关闭后重试")
+                    preview.image = None
+                    continue
+                size = max(1, image.width(), image.height())
+                if size <= 140:
+                    image = image.zoom(280 // size)
+                elif size > 280:
+                    image = image.subsample((size + 279) // 280)
+                preview.configure(image=image, text="")
+                preview.image = image
+            else:
+                preview.configure(image="", text="请重试" if again else heading)
+                preview.image = None
+        window.after(80, update)
+
+    window.deiconify()
+    window.lift()
+    threading.Thread(target=work, daemon=True).start()
+    window.after(0, update)
+    window.mainloop()
+    flow.closed.set()
+    return flow.result
+
+
+def run_login(directory, website_only=False, *, assistant_only=False):
+    flow = LoginFlow(directory, website_only, assistant_only=assistant_only)
+    if sys.platform == "darwin" or assistant_only:
+        return _native_login(flow)
     try:
         import webview
     except ImportError as error:
         raise ActivityError("缺少扫码组件，请重新安装桌面版依赖。") from error
-    flow = LoginFlow(directory, website_only)
-    window = webview.create_window("QQ 登录 · DNF 助手", html=PAGE, width=432, height=542,
+    window = webview.create_window("QQ 登录 · DNF 助手" + _account_suffix(directory), html=PAGE, width=432, height=542,
                                    resizable=False, background_color="#F5F5F7")
 
     def cancel():
