@@ -194,6 +194,9 @@ def webview_dual_login(directory, show, closed, *, assistant_only=False):
     except Exception as error:
         # 信用分页面关闭、浏览器退出都不能触发已经成功的助手重新扫码。
         if not assistant_saved and not closed.is_set():
+            # QQ 已授权但助手没有返回可用的登录态，换扫码方式仍会调用同一接口。
+            if isinstance(error, ActivityError):
+                raise
             fallback = "使用备用助手二维码" if assistant_only else "回退两次扫码"
             print(f"一码双登不可用，{fallback}（{type(error).__name__}）。", flush=True)
     if not assistant_saved:

@@ -1,4 +1,5 @@
 @echo off
+chcp 65001 >nul
 setlocal
 cd /d "%~dp0"
 py -3.12 --version >nul 2>&1
@@ -13,13 +14,13 @@ if errorlevel 1 goto failed
 if errorlevel 1 goto failed
 .venv-windows\Scripts\python.exe -m compileall -q desktop.py desktop_app.py desktop_worker.py desktop_storage.py desktop_schedule.py
 if errorlevel 1 goto failed
-.venv-windows\Scripts\python.exe -m PyInstaller --noconfirm --clean --onefile --windowed --name DNFHelperDesktop --collect-all requests --collect-all tzdata --add-data "update_sources.json;." desktop.py
+.venv-windows\Scripts\python.exe -m PyInstaller --noconfirm --clean --onefile --windowed --name "DNF助手" --collect-all requests --collect-all tzdata --add-data "update_sources.json;." desktop.py
 if errorlevel 1 goto failed
 copy /y LICENSE dist\LICENSE.txt >nul
 copy /y DESKTOP.md dist\DESKTOP.md >nul
 copy /y ACTIVITY_GUIDE.md dist\ACTIVITY_GUIDE.md >nul
 copy /y THIRD_PARTY_NOTICES.md dist\THIRD_PARTY_NOTICES.md >nul
-echo Ready: dist\DNFHelperDesktop.exe
+echo Ready: dist\DNF助手.exe
 pause
 exit /b 0
 :failed

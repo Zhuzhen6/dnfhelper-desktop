@@ -17,6 +17,7 @@ EXE = b"MZ-test"
 DIGEST = hashlib.sha256(EXE).hexdigest()
 TAG = "v9.8.7"
 URL = f"{update.RELEASES_URL}/download/{TAG}/DNFHelperDesktop.exe"
+NEW_URL = f"{update.RELEASES_URL}/download/{TAG}/DNF%E5%8A%A9%E6%89%8B.exe"
 
 
 def response(content=b"", status=200, **headers):
@@ -46,6 +47,42 @@ class DownloadTests(unittest.TestCase):
         self.assertEqual(get.call_args.args[0], "https://gh-proxy.com/" + URL)
         self.assertEqual(get.call_count, 1)
         report.assert_called_with("加速下载", 100)
+
+    @patch("requests.get")
+    def test_prefer_chinese_exe_and_encode_download_url(self, get):
+        for url in (NEW_URL, f"{update.RELEASES_URL}/download/{TAG}/DNF助手.exe"):
+            with self.subTest(url=url):
+                current = dict(self.asset, name="DNF助手.exe", browser_download_url=url)
+                release = {"tag_name": TAG, "assets": [self.asset, current]}
+                get.side_effect = [requests.Timeout(), response(EXE)]
+                path = update.download_release(release, self.folder)
+                self.assertEqual(path.read_bytes(), EXE)
+                self.assertEqual([c.args[0] for c in get.call_args_list], [update.DOWNLOAD_PROXY + NEW_URL, NEW_URL])
+                get.reset_mock()
+
+    @patch("requests.get")
+    def test_new_exe_must_have_unique_matching_official_url(self, get):
+        current = dict(self.asset, name="DNF助手.exe", browser_download_url=NEW_URL)
+        for assets in ([current, current], [dict(current, browser_download_url=URL), self.asset],
+                       [dict(current, browser_download_url=NEW_URL + "?other")], [dict(current, name="DNF.exe")]):
+            with self.assertRaises(ValueError):
+                update.download_release({"tag_name": TAG, "assets": assets}, self.folder)
+        get.assert_not_called()
+
+    @patch("requests.head")
+    @patch("requests.get")
+    def test_page_uses_unique_checksum_for_selected_exe(self, get, head):
+        old = f"{'0' * 64}  DNFHelperDesktop.exe\r\n"
+        new = f"{DIGEST} *DNF助手.exe\r\n"
+        get.return_value = response((old + new).encode())
+        head.return_value = response(**{"Content-Length": str(len(EXE))})
+        asset = update.page_asset(TAG)
+        self.assertEqual(asset["digest"], "sha256:" + DIGEST)
+        self.assertEqual(asset["browser_download_url"], NEW_URL)
+        get.return_value = response((old + new + new).encode())
+        with self.assertRaises(ValueError):
+            update.page_asset(TAG)
+        head.assert_called_once()
 
     @patch("requests.get")
     def test_network_or_hash_failure_retries_same_official_asset(self, get):

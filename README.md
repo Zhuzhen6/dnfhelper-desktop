@@ -77,7 +77,7 @@
 
 自定义活动可用采集器生成规则或导入 JSON。详见[活动配置指南](ACTIVITY_GUIDE.md)、[桌面版说明](DESKTOP.md)与[来源署名](THIRD_PARTY_NOTICES.md)。
 
-在 Windows 安装 Python 3.12 x64 后双击 `build_windows.bat`，输出 `dist/DNFHelperDesktop.exe`。程序启动时会检查客户端更新，安装前需确认。
+在 Windows 安装 Python 3.12 x64 后双击 `build_windows.bat`，输出 `dist/DNF助手.exe`。程序启动时会检查客户端更新，安装前需确认。
 
 > ## ⚠️ 说明
 >

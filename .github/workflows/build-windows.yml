@@ -43,18 +43,19 @@ jobs:
           from unittest.mock import patch
           from desktop_update_install import apply_update
           from desktop_update import gitee_repository, VERSION
-          assert VERSION == '0.5.1'
+          assert VERSION == '0.5.2'
           assert gitee_repository() == 'sweetzz/dnfzhu-shi-ou'
           with tempfile.TemporaryDirectory() as folder:
-              target = Path(folder) / 'DNFHelperDesktop.exe'
-              downloaded = Path(folder) / 'download.exe'
-              target.write_bytes(b'MZ-old')
-              downloaded.write_bytes(b'MZ-new')
-              with patch('desktop_update_install.subprocess.Popen') as restart:
-                  assert apply_update(0, target, downloaded) == 0
-                  assert target.read_bytes() == b'MZ-new'
-                  assert target.with_suffix('.exe.previous').read_bytes() == b'MZ-old'
-                  assert restart.call_count == 1
+              for name in ('DNF助手.exe', 'DNFHelperDesktop.exe'):
+                  target = Path(folder) / name
+                  downloaded = Path(folder) / 'download.exe'
+                  target.write_bytes(b'MZ-old')
+                  downloaded.write_bytes(b'MZ-new')
+                  with patch('desktop_update_install.subprocess.Popen') as restart:
+                      assert apply_update(0, target, downloaded) == 0
+                      assert target.read_bytes() == b'MZ-new'
+                      assert target.with_suffix('.exe.previous').read_bytes() == b'MZ-old'
+                      assert restart.call_count == 1
           assert compileall.compile_dir('.', quiet=1, rx=__import__('re').compile(r'[/\\]\.git[/\\]'))
           with tempfile.TemporaryDirectory() as folder:
               path = Path(folder) / 'session.json'
@@ -115,16 +116,16 @@ jobs:
           root.destroy()
           print('语法、Tk 和 Windows DPAPI 检查通过')
       - name: 生成单文件 exe
-        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name DNFHelperDesktop --collect-all requests --collect-all tzdata --add-data "update_sources.json;." desktop.py
+        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name "DNF助手" --collect-all requests --collect-all tzdata --add-data "update_sources.json;." desktop.py
       - name: 检查 exe 窗口启动
         shell: pwsh
         run: |
-          $application = Start-Process -FilePath .\dist\DNFHelperDesktop.exe -PassThru
+          $application = Start-Process -FilePath '.\dist\DNF助手.exe' -PassThru
           try {
             $ready = $false
             for ($attempt = 0; $attempt -lt 30; $attempt++) {
               Start-Sleep -Seconds 1
-              $windows = Get-Process -Name DNFHelperDesktop -ErrorAction SilentlyContinue
+              $windows = Get-Process -Name 'DNF助手' -ErrorAction SilentlyContinue
               if ($windows | Where-Object { $_.MainWindowTitle -like 'DNF*' }) {
                 $ready = $true
                 break
@@ -136,20 +137,20 @@ jobs:
             if (-not $ready) { throw 'exe 未在 30 秒内显示桌面窗口' }
             Write-Output 'exe 桌面窗口启动通过'
           } finally {
-            Get-Process -Name DNFHelperDesktop -ErrorAction SilentlyContinue | Stop-Process -Force
+            Get-Process -Name 'DNF助手' -ErrorAction SilentlyContinue | Stop-Process -Force
           }
           Copy-Item LICENSE dist\LICENSE.txt
           Copy-Item DESKTOP.md dist\DESKTOP.md
           Copy-Item ACTIVITY_GUIDE.md dist\ACTIVITY_GUIDE.md
           Copy-Item THIRD_PARTY_NOTICES.md dist\THIRD_PARTY_NOTICES.md
-          Get-FileHash dist\DNFHelperDesktop.exe -Algorithm SHA256 | Format-List
+          Get-FileHash 'dist\DNF助手.exe' -Algorithm SHA256 | Format-List
       - name: 离线检查 exe 内置扫码窗口
         shell: pwsh
         timeout-minutes: 2
         run: |
           # 留空账户目录，WebView2 初始化后应直接提示未登录，不发起扫码或网络请求。
           $empty = New-Item -Type Directory -Path (Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString()))
-          $worker = Start-Process -FilePath .\dist\DNFHelperDesktop.exe -ArgumentList @('--worker', ('"' + $empty.FullName + '"'), 'website') -Wait -PassThru
+          $worker = Start-Process -FilePath '.\dist\DNF助手.exe' -ArgumentList @('--worker', ('"' + $empty.FullName + '"'), 'website') -Wait -PassThru
           $log = Get-Content (Join-Path $empty.FullName 'current.log') -Raw -Encoding UTF8
           if ($worker.ExitCode -ne 2 -or $log -notmatch '未找到助手账户') {
             throw "内置扫码窗口检查失败 $log"
@@ -169,7 +170,7 @@ jobs:
           save_config(folder, {**default_config(), 'enabled': []})
           '@ | python -
           if ($LASTEXITCODE -ne 0) { throw '离线账户准备失败' }
-          $worker = Start-Process -FilePath .\dist\DNFHelperDesktop.exe -ArgumentList @('--worker', $accountPath, 'check') -Wait -PassThru
+          $worker = Start-Process -FilePath '.\dist\DNF助手.exe' -ArgumentList @('--worker', $accountPath, 'check') -Wait -PassThru
           if ($worker.ExitCode -ne 0) {
             Get-Content (Join-Path $accountPath 'current.log') -ErrorAction SilentlyContinue
             throw "exe 独立任务进程失败，退出码：$($worker.ExitCode)"
@@ -191,7 +192,7 @@ jobs:
         with:
           name: DNFHelperDesktop-Windows-x64
           path: |
-            dist/DNFHelperDesktop.exe
+            dist/DNF助手.exe
             dist/LICENSE.txt
             dist/DESKTOP.md
             dist/ACTIVITY_GUIDE.md

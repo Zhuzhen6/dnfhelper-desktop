@@ -35,11 +35,11 @@ class BackgroundTests(TestCase):
         self.root.withdraw.assert_not_called()
 
     def test_settings_independent_and_command_quotes_paths(self):
-        with patch.object(sys, "executable", r"C:\Program Files\助手\DNF.exe"), \
+        with patch.object(sys, "executable", r"C:\Program Files\助手\DNF助手.exe"), \
                 patch.object(sys, "frozen", True, create=True):
             self.bg._save(True, False)
             command = self.reg.SetValueEx.call_args.args[-1]
-            self.assertEqual(command, r'"C:\Program Files\助手\DNF.exe" --background')
+            self.assertEqual(command, r'"C:\Program Files\助手\DNF助手.exe" --background')
         self.assertFalse(self.bg.hide_on_close())
         self.reg.QueryValueEx.side_effect = None
         self.reg.QueryValueEx.return_value = command, self.reg.REG_SZ

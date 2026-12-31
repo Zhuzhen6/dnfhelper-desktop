@@ -1,4 +1,7 @@
 """仅用虚构账户和临时目录验证角色选择、重复登录与账户隔离。"""
+import json
+from contextlib import nullcontext, redirect_stdout
+from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -25,6 +28,56 @@ class DesktopRoleTests(TestCase):
 
     def update(self, raw_roles, directory=None):
         return save_login_roles(directory or self.directory, self.session.copy(), raw_roles, self.login.select_role)
+
+    def test_incomplete_login_does_not_restart_scan_or_replace_saved_session(self):
+        from desktop_login import LoginFlow
+
+        original = self.update([self.a])
+        target = self.directory / "session.json"
+        oauth = self.directory / "qq_oauth.json"
+        fake = Mock()
+        fake._device_params.return_value = {}
+        with patch.multiple(self.login, SESS=str(target), OAUTH=str(oauth), nc=fake), \
+                patch("sys.argv", []), patch("qq_login.main", return_value=1) as fallback, \
+                patch("desktop_login.check_website") as website:
+            for data in (None, [], "private", {}, {"userId": 77, "uin": "123456", "token": " "}):
+                flow = LoginFlow(self.directory)
+                messages = []
+
+                def render(web, title, message, image, retry):
+                    if retry:
+                        messages.append(message)
+                        flow.closed.set()
+
+                fake.post.return_value = {"returnCode": 0, "data": data}
+                ticket = nullcontext(("offline", "mockid", Mock()))
+                with self.subTest(data=data), patch("webview_dual.scan", return_value=ticket), \
+                        redirect_stdout(StringIO()) as log:
+                    flow.run(render)
+                    self.assertIn("QQ 已授权", messages[-1])
+                    self.assertNotIn("private", log.getvalue())
+                    self.assertNotIn("TypeError", log.getvalue())
+                    self.assertNotEqual(flow.result, 0)
+                    self.assertFalse(oauth.exists())
+                    self.assertEqual(read_json(target), original)
+            fallback.assert_not_called()
+            website.assert_not_called()
+            fake.use_auth.assert_not_called()
+
+    def test_login_accepts_json_object_string_without_roles(self):
+        fake = Mock()
+        fake._device_params.return_value = {}
+        fake.post.return_value = {"returnCode": 0, "data": json.dumps(self.session)}
+        fake.chat_roles.return_value = []
+        oauth = self.directory / "qq_oauth.json"
+        target = self.directory / "session.json"
+        write_json(oauth, {"access_token": "offline", "openid": "mockid"})
+        with patch.multiple(self.login, SESS=str(target), OAUTH=str(oauth), nc=fake), \
+                patch("sys.argv", ["login"]):
+            self.assertEqual(self.login.main(), 0)
+        session = read_json(target)
+        self.assertEqual(session["uin"], self.session["uin"])
+        self.assertFalse(session["roleConfirmed"])
 
     def test_login_saves_minimal_roles_separately_and_dry_run_never_writes(self):
         fake = Mock()

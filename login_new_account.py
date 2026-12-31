@@ -25,11 +25,13 @@
     python login_new_account.py --qr        # 一条龙：出码 → 扫码 → 换登录态 → 写 session.json
     python login_new_account.py --dry-run   # 只打印，不写 session.json
 """
+import json
 import os
 import sys
 from pathlib import Path
 
 import native_client as nc
+from activity_http import ActivityError
 from desktop_roles import save_login_roles
 from desktop_storage import account_directory, read_json
 
@@ -52,6 +54,30 @@ def select_role(roles):
     """保留原有展示顺序，首次绑定仅使用唯一角色或唯一标记的主角色。"""
     mains = [role for role in roles if str(role.get("isMainRole")).lower() in ("1", "true")]
     return (mains or roles)[0], len(roles) == 1 or len(mains) == 1
+
+
+def login_data(data):
+    """只接受一个完整的助手账户。诊断日志不输出响应正文或凭证。"""
+    if isinstance(data, str):
+        try:
+            data = json.loads(data)
+        except ValueError:
+            pass
+    if isinstance(data, dict):
+        invalid = []
+        for key in ("userId", "uin"):
+            value = data.get(key)
+            if type(value) not in (int, str) or not str(value or "").strip():
+                invalid.append(key)
+        if not isinstance(data.get("token"), str) or not data["token"].strip():
+            invalid.append("token")
+        if not invalid:
+            return data
+        reason = "缺失或无效字段 " + ", ".join(invalid)
+    else:
+        reason = f"data 类型为 {type(data).__name__}"
+    print(f"/user/login 登录信息不完整（{reason}）")
+    raise ActivityError("QQ 已授权，助手未返回完整登录信息。请用该 QQ 登录官方 DNF 助手 App 后重试。")
 
 
 def main() -> int:
@@ -101,11 +127,12 @@ def main() -> int:
 
     r = nc.post("/user/login", p, auth=False)
     code = r.get("returnCode")
-    print(f"/user/login -> returnCode={code} {r.get('returnMsg', '')}")
+    print(f"/user/login -> returnCode={code}")
     if code != 0:
+        print(r.get("returnMsg", ""))
         return 3
 
-    d = r["data"]
+    d = login_data(r.get("data"))
     sess = {
         "userId": d["userId"],
         "uin": d["uin"],
@@ -154,4 +181,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except ActivityError as error:
+        print(error)
+        raise SystemExit(3) from None

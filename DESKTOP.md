@@ -10,7 +10,7 @@ Created by 朱圳。
 
 1. 在 Windows 安装 Python 3.12 x64（python.org 官方安装包，保留 Tcl/Tk、pip 和 `py` launcher）。
 2. 双击 `build_windows.bat`，首次需要联网安装固定版本依赖。
-3. 输出为 `dist\DNFHelperDesktop.exe`，可复制到 Windows 电脑直接打开，无需安装 Python。
+3. 输出为 `dist\DNF助手.exe`，可复制到 Windows 电脑直接打开，无需安装 Python。
 
 打包在本机执行，无需 GitHub Token。请在 Windows 生成并验证 EXE。macOS 无法使用 PyInstaller 直接生成 Windows EXE。
 
@@ -103,11 +103,15 @@ Windows 打包版点击“下载并更新”并确认后，优先通过第三方
 
 任务执行或排队时不能安装更新。下载期间暂停新任务，可点击“取消下载”或关闭更新窗口。开始安装后请等待程序重启。安装目录需要可写，安装失败时可从 [Releases](https://github.com/Zhuzhen6/dnfhelper-desktop/releases) 手动下载。
 
+自动更新会保留原文件名和位置，已有快捷方式和开机启动项可继续使用。如果手动把旧程序改名为 `DNF助手.exe`，请同步修改快捷方式。已启用开机启动的用户还需在新程序的“后台设置”中重新保存启动选项。
+
 程序优先读取 `update_sources.json` 配置的 Gitee 仓库中 `master` 分支的 `update.json`。未配置或查询失败时改查 GitHub Releases。若 GitHub API 限流，则通过项目最新发布页确认版本，下载时从该版本的 `SHA256SUMS.txt` 和官方附件获取校验值与大小。加速下载失败时，如有 Gitee 附件先尝试该附件，最后尝试 GitHub 直连。所有线路都必须匹配同一版本的大小和 SHA256。
 
 维护 Gitee 更新源时，将公开仓库名按 `所有者/仓库名` 填入 `gitee_repository`。使用 `python generate_update_manifest.py 实际exe路径 已验证的Gitee附件直链 --notes 更新说明文件 --output update.json` 生成清单，上传至该仓库根目录并验证匿名访问。
 
 版本号由 `desktop_update.py` 的 `VERSION` 统一维护，每次正式发布前需同步递增；只有高于本地版本的正式 Release 才提示更新。缺少 SHA256 的附件不允许直接更新。当前校验用于确认附件完整性，不能替代发布者代码签名。
+
+发布 Windows 版时，主下载提供包含 `DNF助手.exe` 的 ZIP，保留中文文件名。为兼容 v0.5.1 等旧版的自动更新，还需将同一份 EXE 以 `DNFHelperDesktop.exe` 的名称上传。请在 UTF-8 格式的 `SHA256SUMS.txt` 中为 ZIP 和英文名附件各写一行校验值，勿单独列出仅在 ZIP 内的文件。
 
 ## 定时规则
 
