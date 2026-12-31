@@ -14,9 +14,15 @@ ROLE_FIELDS = {
 }
 
 
+def normalized_qq(value):
+    """扫码和角色数据共用同一 QQ 格式，无法确认时返回空串。"""
+    qq = str(value).lstrip("o0")
+    return qq if re.fullmatch(r"[1-9][0-9]{4,19}", qq) else ""
+
+
 def _qq(data):
-    qq = str(data.get("uin", "")).lstrip("o0") if isinstance(data, dict) else ""
-    if not re.fullmatch(r"[1-9][0-9]{4,19}", qq):
+    qq = normalized_qq(data.get("uin")) if isinstance(data, dict) else ""
+    if not qq:
         raise ValueError("无法确认角色所属 QQ，请重新扫码")
     return qq
 

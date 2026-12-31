@@ -40,7 +40,9 @@ class DesktopRoleTests(TestCase):
         with patch.multiple(self.login, SESS=str(target), OAUTH=str(oauth), nc=fake), \
                 patch("sys.argv", []), patch("qq_login.main", return_value=1) as fallback, \
                 patch("desktop_login.check_website") as website:
-            for data in (None, [], "private", {}, {"userId": 77, "uin": "123456", "token": " "}):
+            for data in (None, [], "private", {}, {"userId": 77, "uin": "123456", "token": " "},
+                         [None], [{"token": "private"}], [{**self.session, "uin": "invalid"}], [self.session, {}],
+                         [self.session, {**self.session, "uin": "654321"}]):
                 flow = LoginFlow(self.directory)
                 messages = []
 
@@ -55,7 +57,18 @@ class DesktopRoleTests(TestCase):
                         redirect_stdout(StringIO()) as log:
                     flow.run(render)
                     self.assertIn("QQ 已授权", messages[-1])
+                    if isinstance(data, list):
+                        self.assertIn(f"列表 {len(data)} 条", log.getvalue())
+                        if not data:
+                            self.assertIn("空列表", messages[-1])
+                        elif len(data) > 1:
+                            self.assertIn("多条", messages[-1])
+                            count = 2 if data[1] else 1
+                            self.assertIn(f"含全部登录字段 {count} 条", log.getvalue())
+                        else:
+                            self.assertIn("不完整", messages[-1])
                     self.assertNotIn("private", log.getvalue())
+                    self.assertNotIn("offline", log.getvalue())
                     self.assertNotIn("TypeError", log.getvalue())
                     self.assertNotEqual(flow.result, 0)
                     self.assertFalse(oauth.exists())
@@ -64,20 +77,83 @@ class DesktopRoleTests(TestCase):
             website.assert_not_called()
             fake.use_auth.assert_not_called()
 
-    def test_login_accepts_json_object_string_without_roles(self):
+    def test_login_accepts_single_account_list_and_json_without_roles(self):
         fake = Mock()
         fake._device_params.return_value = {}
-        fake.post.return_value = {"returnCode": 0, "data": json.dumps(self.session)}
         fake.chat_roles.return_value = []
         oauth = self.directory / "qq_oauth.json"
         target = self.directory / "session.json"
         write_json(oauth, {"access_token": "offline", "openid": "mockid"})
         with patch.multiple(self.login, SESS=str(target), OAUTH=str(oauth), nc=fake), \
                 patch("sys.argv", ["login"]):
-            self.assertEqual(self.login.main(), 0)
-        session = read_json(target)
-        self.assertEqual(session["uin"], self.session["uin"])
-        self.assertFalse(session["roleConfirmed"])
+            for data in (json.dumps(self.session), [self.session], json.dumps([self.session])):
+                with self.subTest(data=data):
+                    fake.post.return_value = {"returnCode": 0, "data": data}
+                    self.assertEqual(self.login.main(), 0)
+                    session = read_json(target)
+                    self.assertEqual(session["uin"], self.session["uin"])
+                    self.assertFalse(session["roleConfirmed"])
+
+    def test_login_list_must_match_scan_when_qq_is_known(self):
+        from activity_http import ActivityError
+
+        self.assertEqual(self.login.login_data([self.session], expected_uin="o00123456"), self.session)
+        with redirect_stdout(StringIO()) as log, self.assertRaisesRegex(ActivityError, "不一致"):
+            self.login.login_data([self.session], expected_uin="654321")
+        for private in ("123456", "654321", "offline"):
+            self.assertNotIn(private, log.getvalue())
+
+    def test_fourth_account_retries_empty_list_then_saves_one_result(self):
+        from desktop_app import DesktopApp
+        from desktop_login import LoginFlow
+
+        accounts = [{"id": f"{i:032x}", "name": f"原账户{i}"} for i in range(3)]
+        index = self.root / "accounts.json"
+        write_json(index, accounts)
+        previous = {}
+        for i, account in enumerate(accounts):
+            path = self.root / "accounts" / account["id"] / "session.json"
+            write_json(path, {**self.session, "uin": str(600001 + i)})
+            previous[path] = path.read_bytes()
+        new = {"id": "a" * 32}
+        directory = self.root / "accounts" / new["id"]
+        target = directory / "session.json"
+        flow = LoginFlow(directory)
+        fake = Mock()
+        fake._device_params.return_value = {}
+        fake.post.side_effect = [{"returnCode": 0, "data": []}, {"returnCode": 0, "data": [self.session]}]
+        fake.chat_roles.return_value = [self.a]
+        errors = []
+
+        def render(web, title, message, image, retry):
+            if retry:
+                errors.append(message)
+                self.assertFalse(target.exists())
+                self.assertEqual(read_json(index), accounts)
+                if len(errors) == 1:
+                    flow.retry.set()
+                else:
+                    flow.closed.set()
+
+        with patch.multiple(self.login, SESS=str(target), OAUTH=str(directory / "qq_oauth.json"), nc=fake), \
+                patch("sys.argv", []), patch("qq_login.main", return_value=1) as fallback, \
+                patch("webview_dual.scan", side_effect=lambda *_: nullcontext(("offline", "mockid", Mock()))), \
+                patch("desktop_login.check_website", return_value="已验证") as verify, \
+                patch("desktop_login._confirm_credit", return_value="已跳过"):
+            flow.run(render)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("空列表", errors[0])
+        self.assertEqual(flow.result, 0)
+        fallback.assert_not_called()
+        verify.assert_called_once()
+        fake.chat_roles.assert_called_once()
+        app = Mock(directory=self.root, accounts=accounts, adding_account=new, statuses={})
+        app.account_path.return_value = directory
+        self.assertIs(DesktopApp.finish_account_addition(app, new, True), new)
+        self.assertEqual(read_json(index), [*accounts, new])
+        self.assertEqual(read_json(target)["uin"], self.session["uin"])
+        self.assertTrue(read_json(target)["roleConfirmed"])
+        self.assertEqual({p: p.read_bytes() for p in previous}, previous)
 
     def test_login_saves_minimal_roles_separately_and_dry_run_never_writes(self):
         fake = Mock()

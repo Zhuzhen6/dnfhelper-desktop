@@ -32,7 +32,7 @@ from pathlib import Path
 
 import native_client as nc
 from activity_http import ActivityError
-from desktop_roles import save_login_roles
+from desktop_roles import normalized_qq, save_login_roles
 from desktop_storage import account_directory, read_json
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -56,28 +56,47 @@ def select_role(roles):
     return (mains or roles)[0], len(roles) == 1 or len(mains) == 1
 
 
-def login_data(data):
+def login_data(data, expected_uin=""):
     """只接受一个完整的助手账户。诊断日志不输出响应正文或凭证。"""
     if isinstance(data, str):
         try:
             data = json.loads(data)
         except ValueError:
             pass
+    source = ""
+    if isinstance(data, list):
+        source = f"列表 {len(data)} 条"
+        if len(data) != 1:
+            if data:
+                fields = {"userId", "uin", "token"}
+                candidates = sum(isinstance(row, dict) and fields.issubset(row) for row in data)
+                source += f"，含全部登录字段 {candidates} 条"
+            print(f"/user/login 登录信息不完整（{source}）")
+            if not data:
+                raise ActivityError("QQ 已授权，助手返回空列表。请用同一 QQ 登录官方 DNF 助手 App 后重试。")
+            raise ActivityError("QQ 已授权，助手返回多条记录，无法确认账户。请在官方 DNF 助手 App 核对后重试。")
+        data = data[0]
+        source += "，"
     if isinstance(data, dict):
         invalid = []
-        for key in ("userId", "uin"):
-            value = data.get(key)
-            if type(value) not in (int, str) or not str(value or "").strip():
-                invalid.append(key)
+        user_id = data.get("userId")
+        if type(user_id) not in (int, str) or not str(user_id or "").strip():
+            invalid.append("userId")
+        qq = normalized_qq(data.get("uin"))
+        if not qq:
+            invalid.append("uin")
         if not isinstance(data.get("token"), str) or not data["token"].strip():
             invalid.append("token")
         if not invalid:
+            if expected_uin and qq != normalized_qq(expected_uin):
+                print(f"/user/login 账户核对失败（{source}QQ 不一致）")
+                raise ActivityError("QQ 已授权，助手返回的账户与扫码 QQ 不一致。请确认扫码账户后重试。")
             return data
         reason = "缺失或无效字段 " + ", ".join(invalid)
     else:
         reason = f"data 类型为 {type(data).__name__}"
-    print(f"/user/login 登录信息不完整（{reason}）")
-    raise ActivityError("QQ 已授权，助手未返回完整登录信息。请用该 QQ 登录官方 DNF 助手 App 后重试。")
+    print(f"/user/login 登录信息不完整（{source}{reason}）")
+    raise ActivityError("QQ 已授权，助手返回的登录信息不完整。请用同一 QQ 登录官方 DNF 助手 App 后重试。")
 
 
 def main() -> int:
@@ -132,7 +151,7 @@ def main() -> int:
         print(r.get("returnMsg", ""))
         return 3
 
-    d = login_data(r.get("data"))
+    d = login_data(r.get("data"), expected_uin=uin)
     sess = {
         "userId": d["userId"],
         "uin": d["uin"],
