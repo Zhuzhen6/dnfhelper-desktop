@@ -81,7 +81,7 @@ class DesktopApp:
         self.closing = False
         self.worker_launcher = ThreadPoolExecutor(max_workers=1, thread_name_prefix="dnf-launch")
         self.launch_future = None
-        root.title("DNF 助手 · 多账户任务")
+        root.title("DNF 助手 · 扫码登录测试版 1")
         root.geometry("1480x900")
         root.minsize(1240, 800)
         root.protocol("WM_DELETE_WINDOW", self.window_close)
