@@ -2,14 +2,17 @@
 """
 api.dnfhelper.qq.com 原生接口客户端
 
-核心发现：**服务端不强制加密**。
-App 发的是 application/octet-stream 密文，但只要用普通
-application/x-www-form-urlencoded 明文发过去，服务端同样解析。
-唯一的硬要求是把身份字段（userId/token/uin）放进 body。
+服务端对部分接口强制要求 XXTEA 加密请求（如 /user/login、/moment/like）。
+明文表单对 /user/login 会返回 returnCode=0 但 data=[]，属于软拒绝；
+其余接口仍可用 application/x-www-form-urlencoded 明文发送。
+
+加密请求与 App 一致：先将参数编码为表单字符串，用内置 netTeaKey
+做 XXTEA（追加原始长度）加密，再以 application/octet-stream 原样发送密文。
+身份字段（userId/token/uin）仍需放进 body。
 
 请求头：
     gh-header:      2-1-1006-2104130004-<userId>
-    content-type:   application/x-www-form-urlencoded
+    content-type:   application/octet-stream（加密）或 x-www-form-urlencoded（明文）
     user-agent:     Dalvik/2.1.0 (...)
     content-encrypt / accept-encrypt: 空
 
@@ -40,6 +43,11 @@ UA = ("Dalvik/2.1.0 (Linux; U; Android 11; sdk_gphone_x86_64 "
 GAME_ID = "10014"          # 子游戏 id（DNF 端游）
 C_GAME_ID = "1006"
 DEVICE_ID = "c21b20b3b6c22fdf"   # cDeviceId，跨会话稳定
+
+# App 内置 GameHelperBuildConfig.netTeaKey（libghcore 解码后的静态值）
+API_TEA_KEY = b"502ccc35a0e27a28"
+_TEA_DELTA = 0x9E3779B9
+_U32 = 0xFFFFFFFF
 
 # 本机若配了系统代理会干扰直连，显式清空
 _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -84,16 +92,131 @@ def gh_header() -> str:
     return f"2-1-{C_GAME_ID}-2104130004-{S.get('userId', '')}"
 
 
+def _tea_words(data: bytes, include_length: bool) -> list[int]:
+    length = len(data)
+    count = (length >> 2) + (1 if length & 3 else 0)
+    words = [0] * (count + (1 if include_length else 0))
+    if include_length:
+        words[count] = length
+    for i, byte in enumerate(data):
+        words[i >> 2] |= (byte & 0xFF) << ((i & 3) << 3)
+    return words
+
+
+def _tea_bytes(words: list[int], include_length: bool) -> bytes | None:
+    size = len(words) << 2
+    if include_length:
+        length = words[-1]
+        if length > size:
+            return None
+        size = length
+    out = bytearray(size)
+    for i in range(size):
+        out[i] = (words[i >> 2] >> ((i & 3) << 3)) & 0xFF
+    return bytes(out)
+
+
+def _tea_mx(z: int, y: int, total: int, key: list[int], p: int, e: int) -> int:
+    a = ((z >> 5) ^ ((y << 2) & _U32)) & _U32
+    b = ((y >> 3) ^ ((z << 4) & _U32)) & _U32
+    c = (((total ^ y) + (key[(p & 3) ^ e] ^ z)) & _U32)
+    return ((a + b) & _U32) ^ c
+
+
+def _tea_encrypt_words(values: list[int], key: list[int]) -> list[int]:
+    n = len(values) - 1
+    if n < 1:
+        return values
+    if len(key) < 4:
+        key = key + [0] * (4 - len(key))
+    z = values[n]
+    total = 0
+    rounds = 6 + 52 // (n + 1)
+    while rounds > 0:
+        rounds -= 1
+        total = (total + _TEA_DELTA) & _U32
+        e = (total >> 2) & 3
+        for p in range(n):
+            y = values[p + 1]
+            values[p] = (values[p] + _tea_mx(z, y, total, key, p, e)) & _U32
+            z = values[p]
+        y = values[0]
+        values[n] = (values[n] + _tea_mx(z, y, total, key, n, e)) & _U32
+        z = values[n]
+    return values
+
+
+def _tea_decrypt_words(values: list[int], key: list[int]) -> list[int]:
+    n = len(values) - 1
+    if n < 1:
+        return values
+    if len(key) < 4:
+        key = key + [0] * (4 - len(key))
+    y = values[0]
+    total = ((6 + 52 // (n + 1)) * _TEA_DELTA) & _U32
+    while total:
+        e = (total >> 2) & 3
+        for p in range(n, 0, -1):
+            z = values[p - 1]
+            values[p] = (values[p] - _tea_mx(z, y, total, key, p, e)) & _U32
+            y = values[p]
+        z = values[n]
+        values[0] = (values[0] - _tea_mx(z, y, total, key, 0, e)) & _U32
+        y = values[0]
+        total = (total - _TEA_DELTA) & _U32
+    return values
+
+
+def xxtea_encrypt(data: bytes, key: bytes = API_TEA_KEY) -> bytes:
+    """App 同款 XXTEA：4 字节对齐、追加原始长度、密文长度始终为 4 的倍数。"""
+    if not data:
+        return data
+    encrypted = _tea_encrypt_words(_tea_words(data, True), _tea_words(key, False))
+    return _tea_bytes(encrypted, False) or b""
+
+
+def xxtea_decrypt(data: bytes, key: bytes = API_TEA_KEY) -> bytes:
+    if not data:
+        return data
+    decrypted = _tea_decrypt_words(_tea_words(data, False), _tea_words(key, False))
+    plain = _tea_bytes(decrypted, True)
+    if plain is None:
+        raise ValueError("XXTEA 密文长度无效")
+    return plain
+
+
+def encode_form(params: dict) -> bytes:
+    """按 App 同款规则把参数编码为 x-www-form-urlencoded 字节串。"""
+    return "&".join(
+        f"{k}={urllib.parse.quote(str(v), safe='')}" for k, v in params.items()
+    ).encode()
+
+
+def _decode_response(raw: bytes, encrypted: bool) -> dict:
+    """解析接口响应；加密请求的响应同样是 XXTEA 密文，兼容明文错误响应。"""
+    if encrypted and not raw.lstrip().startswith(b"{"):
+        try:
+            raw = xxtea_decrypt(raw)
+        except ValueError:
+            pass
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return {"_raw": raw[:200].decode("utf-8", "replace"), "_len": len(raw)}
+
+
 def post(path: str, params: dict | None = None, auth: bool = True,
-         timeout: int = 20) -> dict:
-    """POST 一个明文表单请求，返回解析后的 JSON。"""
+         timeout: int = 20, *, encrypted: bool = False) -> dict:
+    """POST 请求并返回解析后的 JSON；encrypted=True 时按 App 协议发送 XXTEA 密文。"""
     body = dict(params or {})
     if auth:
         require_auth()
         body.update(_AUTH)
-    data = "&".join(
-        f"{k}={urllib.parse.quote(str(v), safe='')}" for k, v in body.items()
-    ).encode()
+    data = encode_form(body)
+    content_type = "application/x-www-form-urlencoded"
+    if encrypted:
+        data = xxtea_encrypt(data)
+        content_type = "application/octet-stream"
     req = urllib.request.Request(
         BASE + path, data=data, method="POST",
         headers={
@@ -103,17 +226,14 @@ def post(path: str, params: dict | None = None, auth: bool = True,
             "content-encrypt": "",
             "gh-header": gh_header(),
             "user-agent": UA,
-            "content-type": "application/x-www-form-urlencoded",
+            "content-type": content_type,
             "accept-encoding": "gzip",
         })
     with _OPENER.open(req, timeout=timeout) as r:
         raw = r.read()
         if r.headers.get("content-encoding") == "gzip":
             raw = gzip.decompress(raw)
-    try:
-        return json.loads(raw.decode("utf-8"))
-    except json.JSONDecodeError:
-        return {"_raw": raw[:200].decode("utf-8", "replace"), "_len": len(raw)}
+    return _decode_response(raw, encrypted)
 
 
 def _device_params(game_id: str = C_GAME_ID) -> dict:

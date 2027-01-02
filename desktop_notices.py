@@ -14,6 +14,7 @@ from activity_http import ActivityError
 from desktop_authorization import AUTH_ACTIONS, service_alerts
 from desktop_overview import _table, deadlines, reminders
 from desktop_storage import read_json, write_json
+from desktop_theme import attach_text_tooltip
 
 
 START_GAME = "https://start.qq.com/game/special-all/?ADTAG=#/game/600016?safe=1"
@@ -206,7 +207,9 @@ def show_notices(app):
     heading.pack(fill="x", pady=(0, 10))
     ttk.Label(heading, text="活动提醒", style="Title.TLabel").pack(side="left")
     ttk.Button(heading, text="刷新提醒", command=lambda: refresh()).pack(side="right")
-    ttk.Label(panel, textvariable=app.notice_text, style="Muted.TLabel").pack(anchor="w", pady=(0, 8))
+    summary_label = ttk.Label(panel, textvariable=app.notice_text, style="Muted.TLabel")
+    summary_label.pack(anchor="w", pady=(0, 8))
+    attach_text_tooltip(summary_label, app.notice_text.get)
     accounts = _table(panel, ["账户", "登录、授权与其他提醒", "心悦 App · G 分"], [155, 400, 150], height=1)
     controls = ttk.Frame(panel)
     controls.pack(fill="x", pady=6)
@@ -230,6 +233,7 @@ def show_notices(app):
     footer.pack(side="bottom", fill="x", pady=(6, 0), before=heading)
     hint = ttk.Label(panel, style="Muted.TLabel", wraplength=700, justify="left")
     hint.pack(side="bottom", fill="x", pady=(6, 0), before=heading)
+    attach_text_tooltip(hint)
     info = tk.StringVar(window)
     ttk.Button(footer, text="关闭", command=window.destroy).pack(side="right")
     go = ttk.Button(footer, text="打开活动官网", command=lambda: open_event())
@@ -237,7 +241,9 @@ def show_notices(app):
     check = ttk.Button(footer, command=lambda: mark_kazan())
     tasks = ttk.Button(footer, text="查看 START 任务", style="Primary.TButton", command=lambda: start_tasks())
     game = ttk.Button(footer, text="打开云游戏页", command=lambda: visit(START_GAME))
-    ttk.Label(footer, textvariable=info, style="Muted.TLabel", wraplength=290).pack(side="left")
+    info_label = ttk.Label(footer, textvariable=info, style="Muted.TLabel", wraplength=290)
+    info_label.pack(side="left")
+    attach_text_tooltip(info_label, info.get)
     rows, links, keys = {}, {}, {}
     month = ""
     current = None

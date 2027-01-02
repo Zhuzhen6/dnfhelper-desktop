@@ -5,7 +5,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 import activity_rules as rules
-from desktop_theme import COLORS
+from desktop_theme import COLORS, attach_tree_tooltips
 
 KIND_LABELS = {"ams": "AMS", "ide": "星图 IDE", "ceiba": "心悦 Ceiba", "http": "HTTP"}
 
@@ -33,6 +33,7 @@ def show_rule_editor(parent, rule, on_saved=None, title="活动规则"):
     table.pack(fill="x")
     tree = ttk.Treeview(table, columns=("enabled", "kind", "name"), show="headings",
                         selectmode="browse", height=6)
+    attach_tree_tooltips(tree)
     tree.heading("enabled", text="启用")
     tree.heading("kind", text="类型")
     tree.heading("name", text="步骤名称")
