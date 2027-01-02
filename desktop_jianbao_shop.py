@@ -8,7 +8,7 @@ from activity_http import ActivityError, ActivityHttp
 from activity_jianbao import KEY, query_shop, redeem_stone
 from desktop_overview import record_assets
 from desktop_storage import read_json
-from desktop_theme import COLORS, apply_theme
+from desktop_theme import COLORS, apply_theme, attach_text_tooltip, attach_tree_tooltips
 
 
 class StoneShop:
@@ -30,7 +30,9 @@ class StoneShop:
         self.balance_text = tk.StringVar(root, value="正在查询余额…")
         ttk.Label(heading, textvariable=self.balance_text, style="Badge.TLabel",
                   foreground=COLORS["accent"]).pack(side="right")
-        ttk.Label(panel, text=self.account, style="Muted.TLabel").pack(anchor="w", pady=(4, 16))
+        account_label = ttk.Label(panel, text=self.account, style="Muted.TLabel")
+        account_label.pack(anchor="w", pady=(4, 16))
+        attach_text_tooltip(account_label)
         cols = ("name", "price", "used", "stock", "status")
         self.table = ttk.Treeview(panel, columns=cols, show="headings", height=8, selectmode="browse")
         for col, title, width in zip(cols, ("奖品", "所需灵石", "已兑 / 限购", "剩余库存", "状态"),
@@ -38,12 +40,15 @@ class StoneShop:
             anchor = "w" if col == "name" else "center"
             self.table.heading(col, text=title, anchor=anchor)
             self.table.column(col, width=width, minwidth=width, stretch=col == "name", anchor=anchor)
-        self.table.tag_configure("ready", foreground="#176441")
+        self.table.tag_configure("ready", foreground=COLORS["success"])
         self.table.tag_configure("unavailable", foreground=COLORS["muted"])
         self.table.pack(fill="both", expand=True)
+        attach_tree_tooltips(self.table)
         self.table.bind("<<TreeviewSelect>>", self.select)
         self.hint = tk.StringVar(root)
-        ttk.Label(panel, textvariable=self.hint, wraplength=750).pack(fill="x", pady=(14, 16))
+        hint_label = ttk.Label(panel, textvariable=self.hint, wraplength=750)
+        hint_label.pack(fill="x", pady=(14, 16))
+        attach_text_tooltip(hint_label, self.hint.get)
         controls = ttk.Frame(panel)
         controls.pack(fill="x")
         self.reload = ttk.Button(controls, text="刷新", command=self.refresh)

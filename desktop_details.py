@@ -8,6 +8,7 @@ from activity_chronicle import PARTNER_STATUS_FILE
 from activity_config import SHARED_FILE, load_config
 from activity_rules import load_rules, rules_directory
 from activity_tasks import activity_task_rows
+from desktop_theme import COLORS, attach_text_tooltip, attach_tree_tooltips
 from desktop_tasks import OBSOLETE_TOPIC_TASK_ID
 
 
@@ -68,10 +69,10 @@ def compact_assets(row, settings, *, refreshing=False):
     else:
         level = cells["xinyue_level"]
         membership = f"心悦 {level}" if level in ASSET_STATES else level
-        membership += "".join(f"   {FIELDS[k]} {cells[k]}" for k in team[1:])
-    balances = "   ".join(f"{FIELDS[k]} {cells[k]}" for k in ("fragments", "phone_points", "daoju", "diamond"))
+        membership += "".join(f"  ·  {FIELDS[k]} {cells[k]}" for k in team[1:])
+    balances = "  ·  ".join(f"{FIELDS[k]} {cells[k]}" for k in ("fragments", "phone_points", "daoju", "diamond"))
     previous = any(cells[k] in ASSET_STATES for k in row["assets"] if k in cells)
-    hint = "    上次余额和时间见“资产与收益”" if previous else ""
+    hint = "  ·  上次余额和时间见“资产与收益”" if previous else ""
     return f"{hint}\n{membership}\n{balances}"
 
 
@@ -79,34 +80,46 @@ class AccountDetails:
     def __init__(self, parent):
         self.display_signature = None
         self.watch = None
-        self.frame = ttk.Frame(parent, style="Panel.TFrame", padding=16)
+        self.frame = ttk.Frame(parent, style="Panel.TFrame", padding=18)
         ttk.Label(self.frame, text="账户详情", style="Section.TLabel").pack(anchor="w")
         self.identity = StringVar(value="选择一个账户，查看角色与任务结果。")
-        ttk.Label(self.frame, textvariable=self.identity, style="Hint.TLabel", wraplength=440,
-                  justify="left").pack(fill="x", pady=(12, 16))
+        self.identity_label = ttk.Label(self.frame, textvariable=self.identity, style="Hint.TLabel",
+                                        wraplength=438, justify="left")
+        self.identity_label.pack(fill="x", pady=(10, 12))
+        attach_text_tooltip(self.identity_label, self.identity.get)
+        ttk.Separator(self.frame, orient="horizontal").pack(fill="x", pady=(0, 14))
         ttk.Label(self.frame, text="已选活动任务详情", style="Section.TLabel").pack(anchor="w", pady=(0, 8))
         self.note = StringVar(value="选择账户后自动刷新任务详情。")
-        ttk.Label(self.frame, textvariable=self.note, style="Hint.TLabel", wraplength=440).pack(
-            side="bottom", fill="x", pady=(12, 0))
+        self.note_label = ttk.Label(self.frame, textvariable=self.note, style="Hint.TLabel",
+                                    wraplength=438, justify="left")
+        self.note_label.pack(side="bottom", fill="x", pady=(12, 0))
+        attach_text_tooltip(self.note_label, self.note.get)
         table = ttk.Frame(self.frame, style="Surface.TFrame")
         table.pack(fill="both", expand=True)
         columns = ("my_exp", "my_status", "partner_exp", "partner_status")
         style = ttk.Style(parent)
-        style.configure("ActivityTasks.Treeview.Heading", padding=(4, 10))
-        self.tasks = ttk.Treeview(table, columns=columns, show="tree headings", height=7,
+        style.configure("ActivityTasks.Treeview.Heading", padding=(6, 10))
+        self.tasks = ttk.Treeview(table, columns=columns, show="tree headings", height=9,
                                   style="ActivityTasks.Treeview")
         self.tasks.heading("#0", text="活动 / 任务", anchor="w")
-        self.tasks.column("#0", width=200, minwidth=120, stretch=True)
-        self.tasks.tag_configure("activity", background="#EDF3FA", foreground="#1D1D1F")
-        self.tasks.tag_configure("done", foreground="#1E6B50")
-        self.tasks.tag_configure("pending", foreground="#A36800")
-        self.tasks.tag_configure("unfinished", foreground="#73777D")
+        self.tasks.column("#0", width=184, minwidth=140, stretch=True)
+        self.tasks.tag_configure("activity", background=COLORS["accent_soft"], foreground=COLORS["accent_text"])
+        self.tasks.tag_configure("done", foreground=COLORS["success"])
+        self.tasks.tag_configure("pending", foreground=COLORS["warning"])
+        self.tasks.tag_configure("unfinished", foreground=COLORS["muted"])
         for key, title, width in zip(columns, ("我的经验", "我的状态", "队友经验", "队友状态"),
-                                     (70, 70, 70, 70)):
+                                     (64, 70, 64, 70)):
             self.tasks.heading(key, text=title, anchor="w")
             self.tasks.column(key, width=width, minwidth=width, stretch=False)
         self.tasks.pack(fill="both", expand=True)
+        attach_tree_tooltips(self.tasks)
+        self.frame.bind("<Configure>", self._resize_wrap, add="+")
         self.frame.after(2000, self._check_activities)
+
+    def _resize_wrap(self, event):
+        width = max(240, event.width - 40)
+        self.identity_label.configure(wraplength=width)
+        self.note_label.configure(wraplength=width)
 
     def _check_activities(self):
         """只观察当前选中账户，开放期或已选规则变化后再重建详情。"""
@@ -203,6 +216,7 @@ def show_history(parent, account, directory):
     tree.configure(yscrollcommand=scroll.set)
     scroll.pack(side="right", fill="y")
     tree.pack(fill="both", expand=True)
+    attach_tree_tooltips(tree)
     for index, entry in enumerate(history):
         status = f"{entry['pending']} 项待处理" if entry["pending"] else "执行完成"
         label = entry["at"] + (" · 补领" if entry.get("action") == "recover" else "")

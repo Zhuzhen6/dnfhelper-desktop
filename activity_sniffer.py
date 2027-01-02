@@ -9,7 +9,7 @@ from tkinter import messagebox, ttk
 import activity_rules as rules
 from activity_catalog import unexpired_rules
 from activity_rule_dialog import show_rule_editor
-from desktop_theme import COLORS
+from desktop_theme import COLORS, attach_tree_tooltips
 
 
 def _worker(url, messages, stop_event):
@@ -151,6 +151,7 @@ def show_sniffer_dialog(parent, default_url="", default_name="", on_saved=None):
     list_frame.pack(fill="both", expand=True)
     tree = ttk.Treeview(list_frame, columns=("kind", "method", "summary"), show="headings",
                         selectmode="extended", height=12)
+    attach_tree_tooltips(tree)
     tree.heading("kind", text="类型")
     tree.heading("method", text="方法")
     tree.heading("summary", text="捕获内容")

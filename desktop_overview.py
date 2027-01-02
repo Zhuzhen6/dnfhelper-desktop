@@ -245,6 +245,7 @@ def reminders(directory, session, result, settings):
 
 
 def _table(parent, titles, widths, height=6):
+    from desktop_theme import attach_tree_tooltips
     frame = ttk.Frame(parent)
     frame.pack(fill="both", expand=True)
     keys = list(range(len(titles)))
@@ -258,6 +259,7 @@ def _table(parent, titles, widths, height=6):
     xbar.pack(side="bottom", fill="x")
     tree.configure(yscrollcommand=bar.set, xscrollcommand=xbar.set)
     tree.pack(fill="both", expand=True)
+    attach_tree_tooltips(tree)
     return tree
 
 
@@ -290,6 +292,8 @@ def show_overview(app):
     note = ttk.Label(panel, textvariable=detail, wraplength=1050, style="Muted.TLabel")
     note.pack(fill="x", pady=8)
     panel.bind("<Configure>", lambda e: note.configure(wraplength=max(240, e.width - 40)))
+    from desktop_theme import attach_text_tooltip
+    attach_text_tooltip(note, detail.get)
     history = _table(panel, ["日期", "余额净变化", "领奖回执"], [135, 430, 490], 4)
     from tkinter.scrolledtext import ScrolledText
     from desktop_theme import style_log

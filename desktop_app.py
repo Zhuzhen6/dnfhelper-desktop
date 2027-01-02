@@ -15,7 +15,8 @@ from tkinter.scrolledtext import ScrolledText
 from desktop_schedule import is_due, recovery_due, validate_time
 from desktop_background import Background, restore_existing
 from desktop_storage import data_directory, read_json, write_json
-from desktop_theme import COLORS, apply_theme, create_checkbox_images, fit_table_columns, style_log
+from desktop_theme import (COLORS, apply_theme, attach_text_tooltip, attach_tree_tooltips,
+                           create_checkbox_images, fit_table_columns, style_log)
 from desktop_details import AccountDetails, read_account_snapshot, snapshot_signature
 from activity_dialog import show_activity_dialog
 from activity_config import load_config
@@ -82,44 +83,56 @@ class DesktopApp:
         self.worker_launcher = ThreadPoolExecutor(max_workers=1, thread_name_prefix="dnf-launch")
         self.launch_future = None
         root.title("DNF 助手 · 多账户任务")
-        root.geometry("1480x900")
-        root.minsize(1240, 800)
+        screen_width, screen_height = root.winfo_screenwidth(), root.winfo_screenheight()
+        width = min(1520, max(1260, screen_width - 60))
+        height = min(920, max(800, screen_height - 100))
+        root.geometry(f"{width}x{height}")
+        root.minsize(min(1260, width), min(800, height))
         root.protocol("WM_DELETE_WINDOW", self.window_close)
         apply_theme(root)
-        frame = ttk.Frame(root, padding=12)
+        frame = ttk.Frame(root, padding=(16, 12))
         frame.pack(fill="both", expand=True)
         frame.columnconfigure(0, weight=1)
-        frame.rowconfigure(2, weight=4, minsize=360)
+        frame.rowconfigure(2, weight=4, minsize=370)
         frame.rowconfigure(3, weight=1, minsize=140)
-        header = ttk.Frame(frame)
-        header.grid(row=0, column=0, sticky="ew", padx=8, pady=(6, 14))
-        ttk.Label(header, text="DNF 助手", style="Title.TLabel").pack(side="left")
+        header = ttk.Frame(frame, style="Panel.TFrame", padding=(18, 13))
+        header.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+        brand = ttk.Frame(header, style="Surface.TFrame")
+        brand.pack(side="left")
+        accent = tk.Frame(brand, background=COLORS["accent"], width=4, height=30)
+        accent.pack(side="left", padx=(0, 12))
+        accent.pack_propagate(False)
+        ttk.Label(brand, text="DNF 助手", style="Hero.TLabel").pack(side="left")
         self.overview = tk.StringVar()
-        ttk.Label(header, textvariable=self.overview, style="Muted.TLabel").pack(side="left", padx=20, pady=(7, 0))
-        ttk.Button(header, text="＋ QQ 扫码登录", command=self.add_account).pack(side="right")
+        self.overview_label = ttk.Label(header, textvariable=self.overview, style="SurfaceMuted.TLabel")
+        self.overview_label.pack(side="left", padx=(18, 0), pady=(7, 0))
+        attach_text_tooltip(self.overview_label, self.overview.get)
+        ttk.Button(header, text="＋ QQ 扫码登录", style="Primary.TButton", command=self.add_account).pack(side="right")
         from desktop_overview import show_overview
         from desktop_notices import show_notices
         ttk.Button(header, text="资产与收益", command=lambda: show_overview(self)).pack(side="right", padx=6)
         ttk.Button(header, text="活动配置", command=self.configure_activities).pack(side="right")
         ttk.Button(header, text="一键补领", command=lambda: self.enqueue_selected("recover")).pack(side="right", padx=6)
-        notices = ttk.Frame(frame)
-        notices.grid(row=1, column=0, sticky="ew", padx=6, pady=(0, 8))
+        notices = ttk.Frame(frame, style="Panel.TFrame", padding=(12, 8))
+        notices.grid(row=1, column=0, sticky="ew", pady=(0, 10))
         self.notice_text = tk.StringVar()
         ttk.Button(notices, text="活动提醒", command=lambda: show_notices(self)).pack(side="left")
         self.auth_button = ttk.Button(notices, text="补齐授权", command=self.complete_authorization)
         self.auth_button.pack(side="left", padx=(6, 0))
-        ttk.Label(notices, textvariable=self.notice_text, style="Muted.TLabel").pack(side="left", padx=10)
+        self.notice_label = ttk.Label(notices, textvariable=self.notice_text, style="SurfaceMuted.TLabel")
+        self.notice_label.pack(side="left", padx=12)
+        attach_text_tooltip(self.notice_label, self.notice_text.get)
         workspace = ttk.Frame(frame)
         workspace.grid(row=2, column=0, sticky="nsew")
         workspace.columnconfigure(0, weight=1)
         workspace.columnconfigure(1, minsize=510)
         workspace.rowconfigure(0, weight=1)
-        account_panel = ttk.Frame(workspace, style="Panel.TFrame", padding=8)
-        account_panel.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+        account_panel = ttk.Frame(workspace, style="Panel.TFrame", padding=(12, 10, 12, 8))
+        account_panel.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
         self.details = AccountDetails(workspace)
         self.details.frame.grid(row=0, column=1, sticky="nsew")
         account_heading = ttk.Frame(account_panel, style="Surface.TFrame")
-        account_heading.pack(fill="x", pady=(0, 4))
+        account_heading.pack(fill="x", pady=(0, 8))
         ttk.Label(account_heading, text="账户任务总览", style="Section.TLabel").pack(side="left")
         self.checked_summary = tk.StringVar(value="")
         self.checked_summary_label = ttk.Label(account_heading, textvariable=self.checked_summary, style="Hint.TLabel")
@@ -133,12 +146,12 @@ class DesktopApp:
         columns = ("name", "qq", "role", "level", "experience", "completion", "partner", "assistant_login", "web_login", "schedule", "status", "credit", "diamond")
         table = ttk.Frame(account_panel, style="Surface.TFrame")
         table.pack(fill="both", expand=True)
-        self.tree = ttk.Treeview(table, columns=columns, show="tree headings", selectmode="browse", height=4)
-        self.tree.column("#0", width=48, minwidth=48, stretch=False, anchor="center")
+        self.tree = ttk.Treeview(table, columns=columns, show="tree headings", selectmode="browse", height=6)
+        self.tree.column("#0", width=46, minwidth=46, stretch=False, anchor="center")
         self.tree.heading("#0", text="勾选", command=self.toggle_all_checked)
         self.checkbox_images = create_checkbox_images(self.root)
         for column, title, width in zip(columns, ("备注", "QQ", "角色", "编年", "经验", "任务", "搭档", "助手登录", "网页授权", "定时", "状态", "信用分", "黑钻到期"),
-                                        (75, 85, 85, 40, 45, 50, 60, 65, 65, 55, 100, 70, 90)):
+                                        (80, 90, 90, 44, 48, 50, 60, 76, 76, 60, 100, 62, 86)):
             self.tree.heading(column, text=title, anchor="w")
             self.tree.column(column, width=width, minwidth=36, anchor="w")
         fit_table_columns(self.tree)
@@ -146,10 +159,10 @@ class DesktopApp:
         self.empty_label = ttk.Label(table, text="还没有账户\n点击顶部“QQ 扫码登录”开始。",
                                      style="Hint.TLabel", justify="center")
         self.notice = tk.StringVar(value="就绪")
-        log_panel = ttk.Frame(frame, style="Panel.TFrame", padding=(10, 8))
-        log_panel.grid(row=3, column=0, sticky="nsew", pady=(8, 0))
+        log_panel = ttk.Frame(frame, style="Panel.TFrame", padding=(14, 10))
+        log_panel.grid(row=3, column=0, sticky="nsew", pady=(10, 0))
         log_heading = ttk.Frame(log_panel, style="Surface.TFrame")
-        log_heading.pack(fill="x", pady=(0, 8))
+        log_heading.pack(fill="x", pady=(0, 6))
         ttk.Label(log_heading, text="执行日志", style="Section.TLabel").pack(side="left")
         ttk.Button(log_heading, text="清空显示", command=self.clear_log_display).pack(side="right")
         self.logs = ScrolledText(log_panel, height=6, state="disabled", wrap="word")
@@ -158,11 +171,15 @@ class DesktopApp:
         self.background = Background(root, directory, self.close, self.log)
         self.last_notice = 0
         root.bind("<Destroy>", self.destroy_background, add="+")
-        ttk.Label(frame, textvariable=self.notice, style="Muted.TLabel").grid(row=4, column=0, sticky="w", pady=(6, 4))
+        status_label = ttk.Label(frame, textvariable=self.notice, style="Muted.TLabel")
+        status_label.grid(row=4, column=0, sticky="w", pady=(6, 2))
+        attach_text_tooltip(status_label, self.notice.get)
         footer = ttk.Frame(frame)
-        footer.grid(row=5, column=0, sticky="ew")
-        ttk.Label(footer, text="定时按电脑时间执行，需保持程序运行；休眠时暂停，唤醒后补执行。",
-                  style="Muted.TLabel").pack(side="left")
+        footer.grid(row=5, column=0, sticky="ew", pady=(2, 0))
+        footer_hint = ttk.Label(footer, text="定时按电脑时间执行，需保持程序运行；休眠时暂停，唤醒后补执行。",
+                                style="Muted.TLabel")
+        footer_hint.pack(side="left")
+        attach_text_tooltip(footer_hint)
         ttk.Button(footer, text="最小化到后台", command=lambda: self.background.hide() or root.iconify()).pack(side="right")
         ttk.Button(footer, text="后台设置", command=self.background.show_settings).pack(side="right", padx=(8, 0))
         from desktop_update import VERSION
@@ -170,7 +187,7 @@ class DesktopApp:
         ttk.Button(footer, text="检查更新", command=lambda: show_update_dialog(self)).pack(side="right", padx=8)
         ttk.Label(footer, text=f"v{VERSION}", style="Muted.TLabel").pack(side="right", padx=4)
         community = ttk.Frame(frame)
-        community.grid(row=6, column=0, sticky="ew", pady=(6, 0))
+        community.grid(row=6, column=0, sticky="ew", pady=(8, 0))
         ttk.Label(community, text="交流与反馈", style="Muted.TLabel").pack(side="left", padx=(0, 8))
         for title, url in (("QQ 交流群", "https://qm.qq.com/q/5yQlfQPCX"),
                            ("TG 交流群", "https://t.me/+KcwbvZdqOqU5YmZl")):
@@ -300,7 +317,7 @@ class DesktopApp:
                 self.tree.insert("", "end", iid=identifier, image=self.checkbox_images[identifier in self.checked_accounts],
                                  tags=("even" if index % 2 == 0 else "odd",), values=values)
         self.tree.tag_configure("even", background=COLORS["surface"])
-        self.tree.tag_configure("odd", background="#F7F7F9")
+        self.tree.tag_configure("odd", background=COLORS["surface_alt"])
         self.overview.set(f"{len(self.accounts)} 个账户，{sum(account['enabled'] for account in self.accounts)} 个已开启每日定时")
         if self.accounts:
             self.empty_label.place_forget()

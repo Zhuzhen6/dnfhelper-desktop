@@ -144,6 +144,8 @@ def show_roles(parent, directory, name, on_change):
     ttk.Label(panel, text=hint, style="Muted.TLabel").grid(row=1, column=0, sticky="w", pady=(6, 12))
     tree = ttk.Treeview(panel, columns=("name", "server", "job", "level"), show="headings",
                         selectmode="browse", height=min(11, max(4, len(roles))))
+    from desktop_theme import attach_tree_tooltips
+    attach_tree_tooltips(tree)
     for column, title, width in (("name", "角色", 165), ("server", "区服", 140),
                                   ("job", "职业", 125), ("level", "等级", 60)):
         tree.heading(column, text=title, anchor="w")
