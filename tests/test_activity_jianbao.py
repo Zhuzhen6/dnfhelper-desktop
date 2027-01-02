@@ -6,7 +6,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import Mock, patch
+from urllib.parse import parse_qsl
 
+import native_client
 import requests
 
 from activity_catalog import default_activities
@@ -43,7 +45,8 @@ class _JianbaoCase(TestCase):
     @staticmethod
     def response(data, **kwargs):
         reply = {"result": 0, "returnCode": 0, "data": data, **kwargs}
-        return Mock(is_redirect=False, text=json.dumps(reply))
+        body = json.dumps(reply).encode("utf-8")
+        return Mock(is_redirect=False, text=body.decode("utf-8"), content=body)
 
     def respond(self, method, url, *, data):
         self.assertEqual(method, "POST")
@@ -107,18 +110,26 @@ class JianbaoLikeTests(_JianbaoCase):
 
     def acknowledge(self, mid):
         self.like["status"] = 1
-        return Mock(is_redirect=False, text='{"returnCode":0}')
+        return Mock(is_redirect=False, content=native_client.xxtea_encrypt(b'{"returnCode":0}'))
 
-    def respond(self, method, url, *, data):
+    def respond(self, method, url, *, data, headers=None):
         if url.startswith(ENDPOINT):
             return super().respond(method, url, data=data)
         self.assertTrue(url.startswith(COMMUNITY))
         self.assertEqual(method, "POST")
+        action = url.removeprefix(COMMUNITY)
+        if action == "moment/like":
+            self.assertEqual(headers["content-type"], "application/octet-stream")
+            self.assertIsInstance(data, bytes)
+            self.assertNotIn(self.session["token"].encode(), data)
+            data = dict(parse_qsl(native_client.xxtea_decrypt(data).decode("utf-8")))
+        else:
+            self.assertIsNone(headers)
+            self.assertIsInstance(data, dict)
         for field in ("userId", "uin", "token"):
             self.assertEqual(data[field], self.session[field])
         self.assertEqual((data["gameId"], data["cGameId"]), ("10014", "1006"))
         self.assertFalse({"cookie", "activityId", "taskId"} & data.keys())
-        action = url.removeprefix(COMMUNITY)
         self.calls.append(action)
         if action == "moment/hottopiclist":
             return self.response(self.hot)
@@ -176,12 +187,12 @@ class JianbaoLikeTests(_JianbaoCase):
     def test_uses_second_circle_page_when_first_page_is_already_liked(self):
         self.hot = {"list": []}
         pages = []
-        def next_page(method, url, *, data):
+        def next_page(method, url, *, data, **options):
             if url.endswith("/momentlist"):
                 pages.append(data["page"])
                 item = {**self.first, "isLike": 1} if len(pages) == 1 else self.second
                 self.circle = {"list": [item], "hasMore": 1}
-            return self.respond(method, url, data=data)
+            return self.respond(method, url, data=data, **options)
         self.send.side_effect = next_page
         self.execute()
         self.assertEqual(pages, ["", "2"])

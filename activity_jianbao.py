@@ -7,6 +7,7 @@ from activity_catalog import ACTIVITIES, available_activities, beijing_stamp
 from activity_config import load_config
 from activity_http import RATE_LIMIT_CODES, ActivityError, AssistantAuthError, parse_json
 from desktop_storage import read_json
+from native_client import encode_form, xxtea_decrypt, xxtea_encrypt
 
 KEY = "jianbao26"
 DRAW_LABEL = "使用鉴宝帖快速抽奖"
@@ -70,15 +71,38 @@ class Treasure:
             raise ActivityError("不支持此社区操作")
         data = {k: self.params[k] for k in ("userId", "uin", "token", "gameId", "cCurrentGameId")}
         data.update(cGameId="1006", cLoginType="1", cRand=str(int(time.time() * 1000)))
-        return self._post(COMMUNITY + action, {**params, **data}, community=True)
+        payload = {**params, **data}
+        if action == "moment/like":
+            # 新版 /moment/like 必须 XXTEA 加密，明文会返回 returnCode=0 但点赞不生效
+            return self._post(
+                COMMUNITY + action,
+                xxtea_encrypt(encode_form(payload)),
+                community=True,
+                encrypted=True,
+                headers={
+                    "content-type": "application/octet-stream",
+                    "content-encrypt": "",
+                    "accept-encrypt": "",
+                })
+        return self._post(COMMUNITY + action, payload, community=True)
 
-    def _post(self, url, data, *, community=False):
+    def _post(self, url, data, *, community=False, headers=None, encrypted=False):
         if self.day != beijing_stamp()[:10]:
             raise ActivityError("北京时间已跨天，停止本次鉴宝，请重新执行")
-        response = self.http.request("POST", url, data=data)
+        options = {"headers": headers} if headers else {}
+        response = self.http.request("POST", url, data=data, **options)
         if response.is_redirect:
             raise ActivityError("鉴宝请求跳转，未继续操作，请在助手核对登录")
-        reply = parse_json(response.text)
+        if encrypted:
+            raw = response.content
+            if not raw.lstrip().startswith(b"{"):
+                try:
+                    raw = xxtea_decrypt(raw)
+                except ValueError as error:
+                    raise ActivityError("鉴宝加密响应无法解密，请稍后重试") from error
+            reply = parse_json(raw.decode("utf-8", "replace"))
+        else:
+            reply = parse_json(response.text)
         codes = [str(reply.get("returnCode")), str(reply.get("result", 0 if community else None))]
         if "-30003" in codes:
             raise AssistantAuthError("鉴宝助手登录失效，请更新助手登录")

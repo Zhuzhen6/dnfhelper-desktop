@@ -19,6 +19,9 @@
 
 `uin` / `cUin` 必须都是当前账号的 QQ 号。
 
+新版服务端要求本接口使用 XXTEA 加密请求（`encrypted=True`）；明文会返回
+`returnCode=0` 但 `data=[]`，不能当作登录成功。
+
 用法
 ----
     python login_new_account.py             # 有 qq_oauth.json 就直接换登录态
@@ -118,6 +121,8 @@ def main() -> int:
         "openid": oauth["openid"],
         "accessToken": oauth["access_token"],
         "loginType": "qqConnect",   # ★ 必需，且必须是这个大小写
+        "keyType": "0",
+        "appId": "1105742785",
     })
     # 这两个是上一个账号的残留，登录成功后才有值
     for k in ("userId", "token", "cUin", "uin"):
@@ -125,7 +130,8 @@ def main() -> int:
     if uin:
         p.update({"uin": uin, "cUin": uin})
 
-    r = nc.post("/user/login", p, auth=False)
+    # 新版服务端要求 XXTEA 加密；明文会返回 returnCode=0 但 data=[]
+    r = nc.post("/user/login", p, auth=False, encrypted=True)
     code = r.get("returnCode")
     print(f"/user/login -> returnCode={code}")
     if code != 0:

@@ -62,21 +62,26 @@ body 必须用 `quote(v, safe='')`，**不能用 `urlencode()`**。
 
 ---
 
-## 3. 原生线的加解密：不需要解
+## 3. 原生线的加解密：部分接口强制 XXTEA
 
 ### 结论
 
-`api.dnfhelper.qq.com` 的 App 请求体是 `application/octet-stream` 密文，
-但这只是**客户端行为**。服务端**不强制**加密：用普通的
-`application/x-www-form-urlencoded` 明文发过去，同样能正确解析。
-
-唯一的硬要求是把身份字段放进 body：
+新版服务端对 `/user/login`、`/moment/like` 等接口要求 XXTEA 加密请求。
+明文表单仍可能返回 `returnCode=0`，但 `/user/login` 的 `data=[]`、点赞的
+`isLike=0` 都是软拒绝，不是成功。身份字段仍必须放进 body：
 
 ```
 userId=...&token=...&uin=...
 ```
 
-所以完整的加解密分析不需要做。
+加密格式与 App 的 `XXTEA.java` 一致：
+
+- 参数先按 `k=v&...` 表单编码为 UTF-8 字节；
+- 用内置 `netTeaKey`（`502ccc35a0e27a28`）做 XXTEA，4 字节对齐后追加原始字节长度字；
+- 密文原样放入 `application/octet-stream` 请求体，不是 Base64；
+- 加密请求的响应也是 XXTEA 密文：先按 `content-encoding` 解 gzip，再用同一 key 解密；
+- `native_client.xxtea_encrypt()` / `post(..., encrypted=True)` 已实现请求加密与响应解密，
+  鉴宝的 `/moment/like` 同样需要解密响应。
 
 ### 请求头
 
@@ -112,17 +117,11 @@ cLoginType=qqConnect
 
 `cDeviceId` 跨会话稳定，可复用同一个值。
 
-### 关于密文格式（如果要解）
+### 关于密文格式
 
-虽然不需要，但记录一下特征，避免走弯路：
-
-- 密文 `postData` 是 base64，解码后长度通常是 4 字节对齐
-- **不是**裸 AES/ECB/CBC 分组模式；也不是标准 XXTEA
-- 前 4 字节随机，没有固定魔数
-- 用 token/userId/uin/deviceId/gh-header 的 md5/sha/拼接做 key 穷举，零命中
-
-说明 key 要么是二进制常量、要么由服务端下发或更复杂的派生参与。
-**但这条路不必走** —— 见上文结论。
+密文长度为 4 的倍数，但没有固定魔数；key 来自 `GameHelperBuildConfig.netTeaKey`
+（经 `libghcore.so` 混淆解码），不是 token/userId/uin/deviceId 派生。
+解密入口与加密对称：XXTEA 解密后读取末尾长度字并截断。
 
 ---
 
